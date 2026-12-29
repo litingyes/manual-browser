@@ -158,7 +158,12 @@ where
     remove_startup_error(&home, session);
     remove_ready_marker(&home, session);
     spawner(start_opts.clone()).await?;
-    let ready_timeout = Duration::from_millis(start_opts.connect_timeout_ms.max(5_000));
+    let ready_timeout = Duration::from_millis(
+        start_opts
+            .connect_timeout_ms
+            .saturating_add(2_000)
+            .max(5_000),
+    );
     wait_for_daemon_ready(&home, session, ready_timeout).await?;
     drop(_lock);
 
@@ -215,6 +220,9 @@ async fn wait_for_daemon_ready(
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
+            if let Some(startup_err) = read_startup_error(home, session) {
+                return Err(startup_err);
+            }
             return Err(AppError::new(
                 ErrorCode::DaemonError,
                 format!(

@@ -134,6 +134,8 @@ pub struct IpcRequest {
     pub connection_mode: Option<ConnectionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
     pub command: DaemonCommand,
 }
 
@@ -147,6 +149,7 @@ impl IpcRequest {
             pace: None,
             connection_mode: None,
             seed: None,
+            timeout_ms: None,
             command,
         }
     }

@@ -574,3 +574,127 @@ async fn test_concurrent_send_and_abrupt_server_close_never_hangs() {
         assert_eq!(err.code, ErrorCode::CdpError);
     }
 }
+
+#[tokio::test]
+async fn test_send_with_timeout_cleans_pending_and_keeps_client_usable() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ws_url = format!("ws://{addr}/devtools/browser/timeout");
+
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+            return;
+        };
+        let (mut sink, mut source) = ws_stream.split();
+        let mut count = 0usize;
+        while let Some(Ok(Message::Text(text))) = source.next().await {
+            let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            count += 1;
+            if count == 1 {
+                // Intentionally ignore the first request to trigger send_with_timeout.
+                continue;
+            }
+            let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let resp = json!({ "id": id, "result": { "ok": true } });
+            if sink
+                .send(Message::Text(resp.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let client = CdpClient::connect(&ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+
+    let start = std::time::Instant::now();
+    let first = client
+        .send_with_timeout(
+            None,
+            "Target.getTargets",
+            json!({}),
+            Duration::from_millis(120),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(first.code, ErrorCode::ConnectTimeout);
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    let second = client
+        .send_with_timeout(None, "Target.getTargets", json!({}), Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(second, json!({ "ok": true }));
+}
+
+#[tokio::test]
+async fn test_cdp_input_driver_recovers_stalled_wheel_via_bring_to_front() {
+    use manual_browser::human::{CdpInputDriver, InputDriver};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ws_url = format!("ws://{addr}/devtools/browser/wake");
+    let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded_srv = Arc::clone(&recorded);
+
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+            return;
+        };
+        let (mut sink, mut source) = ws_stream.split();
+        let mut brought_to_front = false;
+        while let Some(Ok(Message::Text(text))) = source.next().await {
+            let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+            recorded_srv.lock().await.push(method.to_string());
+
+            if method == "Input.dispatchMouseEvent" && !brought_to_front {
+                // Simulate macOS minimized-window stall before Page.bringToFront.
+                continue;
+            }
+            if method == "Page.bringToFront" {
+                brought_to_front = true;
+            }
+            let resp = json!({ "id": id, "result": {} });
+            if sink
+                .send(Message::Text(resp.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let client = CdpClient::connect(&ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let driver =
+        CdpInputDriver::new(client, "sess-1").with_event_timeout(Duration::from_millis(120));
+
+    driver.mouse_wheel(300.0, 300.0, 0.0, 150.0).await.unwrap();
+
+    let methods = recorded.lock().await.clone();
+    assert_eq!(
+        methods,
+        vec![
+            "Input.dispatchMouseEvent",
+            "Page.bringToFront",
+            "Input.dispatchMouseEvent",
+        ]
+    );
+}

@@ -1444,3 +1444,285 @@ async fn test_cold_start_waits_for_ready_marker_beyond_request_timeout() {
         "daemon.ready must be removed on clean daemon exit"
     );
 }
+
+#[tokio::test]
+async fn test_navigation_settles_fast_on_same_doc_and_bfcache() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("navfast", false);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ws_url = format!("ws://127.0.0.1:{port}/devtools/browser/navfast");
+
+    let (event_tx, _) = broadcast::channel::<Value>(64);
+    let srv_tx = event_tx.clone();
+    tokio::spawn(async move {
+        let current_url = Arc::new(Mutex::new("about:blank".to_string()));
+        while let Ok((stream, _)) = listener.accept().await {
+            let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+                continue;
+            };
+            let mut conn_rx = srv_tx.subscribe();
+            let conn_tx = srv_tx.clone();
+            let url_state = Arc::clone(&current_url);
+            tokio::spawn(async move {
+                let (mut sink, mut source) = ws_stream.split();
+                loop {
+                    tokio::select! {
+                        ev = conn_rx.recv() => {
+                            if let Ok(payload) = ev {
+                                if sink.send(Message::Text(payload.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        msg = source.next() => {
+                            let Some(Ok(Message::Text(text))) = msg else { break; };
+                            let Ok(req) = serde_json::from_str::<Value>(&text) else { continue; };
+                            let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+                            let sid = req.get("sessionId").and_then(Value::as_str).map(ToString::to_string);
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+                            let (result, events) = match method {
+                                "Target.getTargets" => (json!({ "targetInfos": [] }), vec![]),
+                                "Target.createTarget" => (json!({ "targetId": "t-nav" }), vec![]),
+                                "Target.attachToTarget" => (json!({ "sessionId": "s-nav" }), vec![]),
+                                "Page.getFrameTree" => (json!({
+                                    "frameTree": { "frame": { "id": "f-main", "url": *url_state.lock().unwrap() }, "childFrames": [] }
+                                }), vec![]),
+                                "Page.getNavigationHistory" => (json!({
+                                    "currentIndex": 1,
+                                    "entries": [
+                                        { "id": 1, "url": "https://example.com/1", "title": "One" },
+                                        { "id": 2, "url": *url_state.lock().unwrap(), "title": "Two" },
+                                    ]
+                                }), vec![]),
+                                "Page.navigate" => {
+                                    let url = params["url"].as_str().unwrap_or("").to_string();
+                                    *url_state.lock().unwrap() = url.clone();
+                                    let evs = sid.as_ref().map(|s| vec![json!({
+                                        "method": "Page.navigatedWithinDocument",
+                                        "sessionId": s,
+                                        "params": { "frameId": "f-main", "url": url }
+                                    })]).unwrap_or_default();
+                                    // Omit loaderId like real Chrome same-document navigation.
+                                    (json!({ "frameId": "f-main" }), evs)
+                                }
+                                "Page.navigateToHistoryEntry" => {
+                                    *url_state.lock().unwrap() = "https://example.com/1".to_string();
+                                    let evs = sid.as_ref().map(|s| vec![json!({
+                                        "method": "Page.frameNavigated",
+                                        "sessionId": s,
+                                        "params": {
+                                            "frame": { "id": "f-main", "url": "https://example.com/1" },
+                                            "type": "BackForwardCacheRestore"
+                                        }
+                                    })]).unwrap_or_default();
+                                    (json!({}), evs)
+                                }
+                                "Accessibility.getFullAXTree" => (json!({ "nodes": [] }), vec![]),
+                                _ => (json!({}), vec![]),
+                            };
+                            let resp = json!({ "id": id, "result": result });
+                            if sink.send(Message::Text(resp.to_string().into())).await.is_err() {
+                                break;
+                            }
+                            for ev in events {
+                                let _ = conn_tx.send(ev);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let session = SessionId::parse("navfast").unwrap();
+    let opts = default_start_opts(session.clone(), &ws_url, PacePreset::Brisk);
+    let daemon_handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    let t0 = std::time::Instant::now();
+    let open_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Open {
+            url: "https://example.com/1#sec".to_string(),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(open_resp.ok, "open #hash failed: {:?}", open_resp.error);
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "same-document open should settle quickly, took {:?}",
+        t0.elapsed()
+    );
+
+    let t1 = std::time::Instant::now();
+    let back_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Back),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(back_resp.ok, "bfcache back failed: {:?}", back_resp.error);
+    assert!(
+        t1.elapsed() < Duration::from_secs(2),
+        "bfcache back should settle quickly, took {:?}",
+        t1.elapsed()
+    );
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn test_screenshot_annotate_presnapshot_and_scrolled_wide_full_page() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("annotwide", true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ws_url = format!("ws://127.0.0.1:{port}/devtools/browser/annotwide");
+
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+                continue;
+            };
+            tokio::spawn(async move {
+                let (mut sink, mut source) = ws_stream.split();
+                while let Some(Ok(Message::Text(text))) = source.next().await {
+                    let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+                    let result = match method {
+                        "Target.getTargets" => json!({ "targetInfos": [] }),
+                        "Target.createTarget" => json!({ "targetId": "t-wide" }),
+                        "Target.attachToTarget" => json!({ "sessionId": "s-wide" }),
+                        "Page.getFrameTree" => json!({
+                            "frameTree": { "frame": { "id": "f-main", "url": "https://example.com/wide" }, "childFrames": [] }
+                        }),
+                        "Page.getNavigationHistory" => json!({
+                            "currentIndex": 0,
+                            "entries": [{ "id": 1, "url": "https://example.com/wide", "title": "Wide" }]
+                        }),
+                        // Scrolled down 100px, wide page 800 CSS px inside 400 CSS px viewport.
+                        "Page.getLayoutMetrics" => json!({
+                            "cssVisualViewport": {
+                                "clientWidth": 400.0,
+                                "clientHeight": 300.0,
+                                "pageX": 0.0,
+                                "pageY": 100.0
+                            },
+                            "cssContentSize": { "width": 800.0, "height": 600.0 }
+                        }),
+                        "Accessibility.getFullAXTree" => json!({
+                            "nodes": [
+                                { "nodeId": "r1", "role": { "value": "RootWebArea" }, "childIds": ["b1"] },
+                                { "nodeId": "b1", "role": { "value": "button" }, "name": { "value": "Top" }, "backendDOMNodeId": 10, "frameId": "f-main", "childIds": [] }
+                            ]
+                        }),
+                        // Viewport-relative y = -50 (scrolled down 100px, so document y = +50!).
+                        "DOM.getBoxModel" => json!({
+                            "model": {
+                                "content": [20.0, -50.0, 120.0, -50.0, 120.0, -10.0, 20.0, -10.0],
+                                "border": [20.0, -50.0, 120.0, -50.0, 120.0, -10.0, 20.0, -10.0]
+                            }
+                        }),
+                        "Page.captureScreenshot" => {
+                            let full = params
+                                .get("captureBeyondViewport")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            // 2x Retina: full page is 1600x1200 (800*2 x 600*2); viewport is 800x600.
+                            let png = if full {
+                                solid_white_png(1600, 1200)
+                            } else {
+                                solid_white_png(800, 600)
+                            };
+                            json!({ "data": base64::engine::general_purpose::STANDARD.encode(png) })
+                        }
+                        _ => json!({}),
+                    };
+                    if sink
+                        .send(Message::Text(
+                            json!({ "id": id, "result": result }).to_string().into(),
+                        ))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let session = SessionId::parse("annotwide").unwrap();
+    let opts = default_start_opts(session.clone(), &ws_url, PacePreset::Brisk);
+    let daemon_handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    // Deliberately call `screenshot --full-page --annotate` BEFORE any `snapshot`.
+    let shot_path = env.home_dir.join("wide-full-annot.png");
+    let shot_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Screenshot {
+            path: Some(shot_path.clone()),
+            full_page: true,
+            annotate: true,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(shot_resp.ok, "screenshot failed: {:?}", shot_resp.error);
+
+    let (w, h, rgba) = decode_png_rgba(&std::fs::read(&shot_path).unwrap());
+    assert_eq!((w, h), (1600, 1200));
+    // Expected document rect: x=20, y=(-50 + 100)=50; at DPR = 1600/800 = 2.0 => physical (40, 100).
+    let idx = ((100usize * w as usize) + 40usize) * 4;
+    assert_ne!(
+        &rgba[idx..idx + 4],
+        &[255, 255, 255, 255],
+        "expected full-page annotation border painted at physical (40, 100)"
+    );
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+}

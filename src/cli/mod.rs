@@ -168,6 +168,7 @@ async fn dispatch(cli: Cli) -> i32 {
             req.pace = explicit_pace;
             req.connection_mode = explicit_mode;
             req.seed = cli.seed;
+            req.timeout_ms = Some(cli.timeout);
             let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
             return match send_without_spawn(&home, &session, &req, ipc_timeout).await {
                 Ok(Some(resp)) => emit_ipc_response(&cli.command, resp, cli.json),
@@ -196,6 +197,7 @@ async fn dispatch(cli: Cli) -> i32 {
             req.pace = explicit_pace;
             req.connection_mode = explicit_mode;
             req.seed = cli.seed;
+            req.timeout_ms = Some(cli.timeout);
             let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
             return match send_without_spawn(&home, &session, &req, ipc_timeout).await {
                 Ok(Some(resp)) => emit_ipc_response(&cli.command, resp, cli.json),
@@ -242,6 +244,7 @@ async fn dispatch(cli: Cli) -> i32 {
     req.pace = explicit_pace;
     req.connection_mode = explicit_mode;
     req.seed = cli.seed;
+    req.timeout_ms = Some(cli.timeout);
 
     // Give the client IPC read a slight cushion above command timeout so daemon-side
     // timeouts (`wait --text`, etc.) return structured responses cleanly.

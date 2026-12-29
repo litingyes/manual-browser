@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::cdp::{CdpClient, FrameSessionTree, is_session_gone_error};
@@ -5,7 +7,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::human::{HumanEngine, InputDriver, Rect};
 use crate::snapshot::tree::{
     FrameTransform, RefEntry, SnapshotStore, extract_quad_rect, intersect_rect,
-    parse_layout_metrics, resolve_frame_transform, translate_and_clip,
+    parse_layout_metrics, parse_scroll_offset, resolve_frame_transform, translate_and_clip,
 };
 
 const MAX_SCROLL_BURSTS: usize = 8;
@@ -215,13 +217,27 @@ pub async fn resolve_and_guard_target(
         .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
     })?;
 
+    // Query live per-session scroll offsets AFTER scrolling settles because Chrome's
+    // DOM.getBoxModel is viewport-relative while DOM.getNodeForLocation is document-relative.
+    let mut scroll_offsets: HashMap<String, (f64, f64)> = HashMap::new();
+    for hop in &transform.owner_chain {
+        if !scroll_offsets.contains_key(&hop.parent_session_id) {
+            let offset = query_session_scroll_offset(cdp, &hop.parent_session_id).await?;
+            scroll_offsets.insert(hop.parent_session_id.clone(), offset);
+        }
+    }
+    if !scroll_offsets.contains_key(&entry.key.session_id) {
+        let offset = query_session_scroll_offset(cdp, &entry.key.session_id).await?;
+        scroll_offsets.insert(entry.key.session_id.clone(), offset);
+    }
+
     // Two-stage hit-test occlusion check across up to 3 sampled safe inner points.
     let mut last_obstruction: Option<ObstructionInfo> = None;
     let mut verified_point: Option<(f64, f64)> = None;
 
     for _ in 0..MAX_HIT_TEST_SAMPLES {
         let candidate = human.sample_box_point(visible_box);
-        match verify_hit_test(cdp, &entry, &transform, candidate).await? {
+        match verify_hit_test(cdp, &entry, &transform, &scroll_offsets, candidate).await? {
             Ok(()) => {
                 verified_point = Some(candidate);
                 break;
@@ -340,16 +356,39 @@ struct ObstructionInfo {
     stage: String,
 }
 
+async fn query_session_scroll_offset(
+    cdp: &CdpClient,
+    session_id: &str,
+) -> Result<(f64, f64), AppError> {
+    match cdp.page_get_layout_metrics(session_id).await {
+        Ok(metrics) => Ok(parse_scroll_offset(&metrics)),
+        Err(err) if is_session_gone_error(&err) => Err(AppError::new(
+            ErrorCode::StaleRef,
+            format!(
+                "session {session_id} detached during layout metrics lookup: {}",
+                err.message
+            ),
+        )
+        .with_hint("Re-run `manual-browser snapshot` to refresh refs.")),
+        Err(_) => Ok((0.0, 0.0)),
+    }
+}
+
 async fn verify_hit_test(
     cdp: &CdpClient,
     entry: &RefEntry,
     transform: &FrameTransform,
+    scroll_offsets: &HashMap<String, (f64, f64)>,
     point: (f64, f64),
 ) -> Result<Result<(), ObstructionInfo>, AppError> {
     // Stage 1: Verify every ancestor iframe owner is unobstructed in its parent session.
     for hop in &transform.owner_chain {
-        let px = (point.0 - hop.parent_offset_x).round() as i64;
-        let py = (point.1 - hop.parent_offset_y).round() as i64;
+        let (parent_sx, parent_sy) = scroll_offsets
+            .get(&hop.parent_session_id)
+            .copied()
+            .unwrap_or((0.0, 0.0));
+        let px = (point.0 - hop.parent_offset_x + parent_sx).round() as i64;
+        let py = (point.1 - hop.parent_offset_y + parent_sy).round() as i64;
         let hit = cdp
             .dom_get_node_for_location(&hop.parent_session_id, px, py, true)
             .await
@@ -387,8 +426,12 @@ async fn verify_hit_test(
     }
 
     // Stage 2: Verify target element is unobstructed in its owning session.
-    let lx = (point.0 - transform.offset_x).round() as i64;
-    let ly = (point.1 - transform.offset_y).round() as i64;
+    let (target_sx, target_sy) = scroll_offsets
+        .get(&entry.key.session_id)
+        .copied()
+        .unwrap_or((0.0, 0.0));
+    let lx = (point.0 - transform.offset_x + target_sx).round() as i64;
+    let ly = (point.1 - transform.offset_y + target_sy).round() as i64;
     let hit = cdp
         .dom_get_node_for_location(&entry.key.session_id, lx, ly, true)
         .await

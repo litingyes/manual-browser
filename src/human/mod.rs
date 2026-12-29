@@ -262,6 +262,19 @@ impl HumanEngine {
         Ok(())
     }
 
+    /// Moves the text caret to the end of the focused input or textarea.
+    pub async fn move_caret_to_end(&mut self, driver: &dyn InputDriver) -> Result<(), AppError> {
+        let to_end = if cfg!(target_os = "macos") {
+            "Meta+ArrowDown"
+        } else {
+            "Control+End"
+        };
+        self.press_key(driver, to_end).await?;
+        let pause = Duration::from_millis(self.rng.random_range(40..=100));
+        driver.sleep(pause).await?;
+        Ok(())
+    }
+
     /// Presses and releases a single key or modifier chord (e.g., `"Enter"`, `"Control+a"`).
     pub async fn press_key(
         &mut self,

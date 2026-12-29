@@ -13,6 +13,8 @@ use crate::error::{AppError, ErrorCode};
 
 /// Default delay before notifying the user that Chrome may be waiting on approval.
 pub const DEFAULT_SLOW_CONNECT_THRESHOLD: Duration = Duration::from_secs(2);
+/// Default upper bound for any single CDP command awaiting a response.
+pub const DEFAULT_CDP_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
 
@@ -203,12 +205,24 @@ impl CdpClient {
         self.inner.events_tx.subscribe()
     }
 
-    /// Sends a CDP command after enforcing the clean-CDP method/domain guard unconditionally.
+    /// Sends a CDP command using [`DEFAULT_CDP_COMMAND_TIMEOUT`] after enforcing the clean-CDP guard.
     pub async fn send(
         &self,
         session_id: Option<&str>,
         method: &str,
         params: Value,
+    ) -> Result<Value, AppError> {
+        self.send_with_timeout(session_id, method, params, DEFAULT_CDP_COMMAND_TIMEOUT)
+            .await
+    }
+
+    /// Sends a CDP command bounded by `timeout`, removing the pending entry cleanly on expiry.
+    pub async fn send_with_timeout(
+        &self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
     ) -> Result<Value, AppError> {
         validate_cdp_method(method)?;
 
@@ -262,8 +276,21 @@ impl CdpClient {
             ));
         }
 
-        let response = rx.await;
-        guard.active = false;
+        let response = match tokio::time::timeout(timeout, rx).await {
+            Ok(res) => {
+                guard.active = false;
+                res
+            }
+            Err(_) => {
+                return Err(AppError::new(
+                    ErrorCode::ConnectTimeout,
+                    format!(
+                        "timed out after {}ms awaiting CDP response for {method}",
+                        timeout.as_millis()
+                    ),
+                ));
+            }
+        };
 
         match response {
             Ok(RawResponse::Ok(val)) => Ok(val),
@@ -320,10 +347,48 @@ impl CdpClient {
 
     /// Closes a target by `targetId`.
     pub async fn close_target(&self, target_id: &str) -> Result<bool, AppError> {
+        self.close_target_with_timeout(target_id, DEFAULT_CDP_COMMAND_TIMEOUT)
+            .await
+    }
+
+    /// Closes a target by `targetId` bounded by `timeout`.
+    pub async fn close_target_with_timeout(
+        &self,
+        target_id: &str,
+        timeout: Duration,
+    ) -> Result<bool, AppError> {
         let res = self
-            .send(None, "Target.closeTarget", json!({ "targetId": target_id }))
+            .send_with_timeout(
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": target_id }),
+                timeout,
+            )
             .await?;
         Ok(res.get("success").and_then(Value::as_bool).unwrap_or(false))
+    }
+
+    /// Brings the target window/page to the foreground (`Page.bringToFront`).
+    pub async fn page_bring_to_front(&self, session_id: &str) -> Result<(), AppError> {
+        self.send_with_timeout(
+            Some(session_id),
+            "Page.bringToFront",
+            json!({}),
+            Duration::from_secs(3),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Activates (brings to foreground) a target tab by `targetId`.
+    pub async fn activate_target(&self, target_id: &str) -> Result<(), AppError> {
+        self.send(
+            None,
+            "Target.activateTarget",
+            json!({ "targetId": target_id }),
+        )
+        .await?;
+        Ok(())
     }
 
     /// Lists targets currently known to Chrome.
@@ -400,15 +465,33 @@ impl CdpClient {
         format: &str,
         capture_beyond_viewport: bool,
     ) -> Result<String, AppError> {
+        self.page_capture_screenshot_with_timeout(
+            session_id,
+            format,
+            capture_beyond_viewport,
+            DEFAULT_CDP_COMMAND_TIMEOUT,
+        )
+        .await
+    }
+
+    /// Captures a screenshot bounded by `timeout` and returns its base64-encoded image data.
+    pub async fn page_capture_screenshot_with_timeout(
+        &self,
+        session_id: &str,
+        format: &str,
+        capture_beyond_viewport: bool,
+        timeout: Duration,
+    ) -> Result<String, AppError> {
         let fmt = if format.is_empty() { "png" } else { format };
         let res = self
-            .send(
+            .send_with_timeout(
                 Some(session_id),
                 "Page.captureScreenshot",
                 json!({
                     "format": fmt,
                     "captureBeyondViewport": capture_beyond_viewport,
                 }),
+                timeout,
             )
             .await?;
         res.get("data")
@@ -548,8 +631,28 @@ impl CdpClient {
         session_id: &str,
         params: Value,
     ) -> Result<(), AppError> {
-        self.send(Some(session_id), "Input.dispatchMouseEvent", params)
-            .await?;
+        self.input_dispatch_mouse_event_with_timeout(
+            session_id,
+            params,
+            DEFAULT_CDP_COMMAND_TIMEOUT,
+        )
+        .await
+    }
+
+    /// Dispatches a mouse event via `Input.dispatchMouseEvent` bounded by `timeout`.
+    pub async fn input_dispatch_mouse_event_with_timeout(
+        &self,
+        session_id: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(), AppError> {
+        self.send_with_timeout(
+            Some(session_id),
+            "Input.dispatchMouseEvent",
+            params,
+            timeout,
+        )
+        .await?;
         Ok(())
     }
 
@@ -577,7 +680,14 @@ impl CdpClient {
 
     /// Requests graceful browser shutdown (`Browser.close`).
     pub async fn browser_close(&self) -> Result<(), AppError> {
-        self.send(None, "Browser.close", json!({})).await?;
+        self.browser_close_with_timeout(DEFAULT_CDP_COMMAND_TIMEOUT)
+            .await
+    }
+
+    /// Requests graceful browser shutdown (`Browser.close`) bounded by `timeout`.
+    pub async fn browser_close_with_timeout(&self, timeout: Duration) -> Result<(), AppError> {
+        self.send_with_timeout(None, "Browser.close", json!({}), timeout)
+            .await?;
         Ok(())
     }
 }

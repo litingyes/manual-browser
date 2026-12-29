@@ -1,9 +1,11 @@
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use futures_util::stream::{self, StreamExt};
 use rand::Rng;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -27,7 +29,10 @@ use crate::launcher::{
     LaunchOptions, launch_isolated_chrome, read_default_chrome_active_port, resolve_cdp_ws_url,
     resolve_profile_dir, verify_active_port_reachable,
 };
-use crate::snapshot::tree::{parse_layout_metrics, resolve_frame_transform, translate_and_clip};
+use crate::snapshot::tree::{
+    FrameTransform, collect_same_origin_frames, extract_quad_rect, parse_content_size,
+    parse_layout_metrics, parse_scroll_offset, resolve_frame_transform, translate_and_clip,
+};
 use crate::snapshot::{
     RefEntry, SnapshotOpts, SnapshotStore, annotate_png, capture_snapshot, count_readable_words,
     resolve_and_guard_target,
@@ -38,6 +43,8 @@ const NAV_SETTLE_TIMEOUT_NORMAL: Duration = Duration::from_secs(10);
 const NAV_SETTLE_TIMEOUT_INSTANT: Duration = Duration::from_millis(250);
 const WAIT_TEXT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CHROME_CLOSE_GRACE: Duration = Duration::from_secs(2);
+const DEFAULT_SCREENSHOT_TIMEOUT_MS: u64 = 30_000;
+const ANNOTATION_BOX_CONCURRENCY: usize = 16;
 
 /// Signals the IPC server loop to exit after flushing the response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +252,7 @@ impl SessionRuntime {
             }
         }
 
+        let req_timeout_ms = req.timeout_ms;
         let (result, shutdown) = match req.command {
             DaemonCommand::Open { url } => (self.cmd_open(&url).await, None),
             DaemonCommand::Back => (self.cmd_history_step(-1).await, None),
@@ -266,7 +274,11 @@ impl SessionRuntime {
                 path,
                 full_page,
                 annotate,
-            } => (self.cmd_screenshot(path, full_page, annotate).await, None),
+            } => (
+                self.cmd_screenshot(path, full_page, annotate, req_timeout_ms)
+                    .await,
+                None,
+            ),
             DaemonCommand::Click { ref_id } => (self.cmd_click(&ref_id).await, None),
             DaemonCommand::DblClick { ref_id } => (self.cmd_dblclick(&ref_id).await, None),
             DaemonCommand::Hover { ref_id } => (self.cmd_hover(&ref_id).await, None),
@@ -543,8 +555,8 @@ impl SessionRuntime {
         write_meta(&self.home, &self.session, &meta)
     }
 
-    async fn wait_for_navigation_settle(&mut self) {
-        let timeout = if is_debug_instant() {
+    async fn wait_for_navigation_settle(&mut self, same_doc_hint: bool) {
+        let timeout = if is_debug_instant() || same_doc_hint {
             NAV_SETTLE_TIMEOUT_INSTANT
         } else {
             NAV_SETTLE_TIMEOUT_NORMAL
@@ -560,10 +572,22 @@ impl SessionRuntime {
             let remaining = deadline.saturating_duration_since(now);
             match tokio::time::timeout(remaining, self.event_rx.recv()).await {
                 Ok(Ok(event)) => {
-                    let is_load = event.method == "Page.loadEventFired"
-                        && event.session_id.as_deref() == Some(main_sid.as_str());
+                    let on_main = event.session_id.as_deref() == Some(main_sid.as_str());
+                    let is_load = on_main && event.method == "Page.loadEventFired";
+                    let is_same_doc = on_main
+                        && event.method == "Page.navigatedWithinDocument"
+                        && event.params.get("frameId").and_then(Value::as_str)
+                            == Some(self.frame_tree.main_frame_id());
+                    let is_bfcache = on_main
+                        && event.method == "Page.frameNavigated"
+                        && event
+                            .params
+                            .pointer("/frame/parentId")
+                            .is_none_or(Value::is_null)
+                        && event.params.get("type").and_then(Value::as_str)
+                            == Some("BackForwardCacheRestore");
                     self.apply_cdp_event(&event);
-                    if is_load || self.frame_tree.is_target_gone() {
+                    if is_load || is_same_doc || is_bfcache || self.frame_tree.is_target_gone() {
                         break;
                     }
                 }
@@ -642,6 +666,7 @@ impl SessionRuntime {
 
     async fn cmd_open(&mut self, url: &str) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
+        self.drain_queued_events_nonblocking();
         let main_sid = self.frame_tree.page_session_id().to_string();
         let nav_res = match self.cdp.page_navigate(&main_sid, url).await {
             Ok(v) => v,
@@ -658,7 +683,11 @@ impl SessionRuntime {
             ));
         }
 
-        self.wait_for_navigation_settle().await;
+        let same_doc_hint = nav_res
+            .get("loaderId")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty);
+        self.wait_for_navigation_settle(same_doc_hint).await;
         self.sync_events().await?;
         self.ensure_target_alive()?;
 
@@ -719,6 +748,7 @@ impl SessionRuntime {
             .ok_or_else(|| {
                 AppError::new(ErrorCode::CdpError, "history entry missing numeric id")
             })?;
+        self.drain_queued_events_nonblocking();
         if let Err(err) = self
             .cdp
             .page_navigate_to_history_entry(&main_sid, entry_id)
@@ -727,7 +757,7 @@ impl SessionRuntime {
             return Err(self.map_main_session_err(err));
         }
 
-        self.wait_for_navigation_settle().await;
+        self.wait_for_navigation_settle(false).await;
         self.sync_events().await?;
         self.ensure_target_alive()?;
 
@@ -752,11 +782,12 @@ impl SessionRuntime {
     async fn cmd_reload(&mut self, ignore_cache: bool) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let main_sid = self.frame_tree.page_session_id().to_string();
+        self.drain_queued_events_nonblocking();
         if let Err(err) = self.cdp.page_reload(&main_sid, ignore_cache).await {
             return Err(self.map_main_session_err(err));
         }
 
-        self.wait_for_navigation_settle().await;
+        self.wait_for_navigation_settle(false).await;
         self.sync_events().await?;
         self.ensure_target_alive()?;
 
@@ -940,26 +971,51 @@ impl SessionRuntime {
         Ok(entry)
     }
 
-    async fn get_ref_text(&mut self, entry: &RefEntry) -> Result<String, AppError> {
+    fn ax_frame_id_for_ref<'a>(&self, entry: &'a RefEntry) -> Option<&'a str> {
+        if entry.key.session_id == self.frame_tree.page_session_id()
+            && !entry.key.frame_id.is_empty()
+            && entry.key.frame_id != self.frame_tree.main_frame_id()
+        {
+            Some(entry.key.frame_id.as_str())
+        } else {
+            None
+        }
+    }
+
+    async fn fetch_live_ax_tree_for_ref(&mut self, entry: &RefEntry) -> Result<Value, AppError> {
+        let frame_id = self.ax_frame_id_for_ref(entry).map(ToString::to_string);
         match self
             .cdp
-            .ax_get_full_tree(&entry.key.session_id, None, None)
+            .ax_get_full_tree(&entry.key.session_id, frame_id.as_deref(), None)
             .await
         {
-            Ok(ax_raw) => {
-                if let Some(text) = find_ax_text(&ax_raw, entry.key.backend_dom_node_id) {
-                    if !text.is_empty() {
-                        return Ok(text);
-                    }
-                }
+            Ok(raw) => Ok(raw),
+            Err(err) => Err(self.map_ref_cdp_err(
+                &entry.key.session_id,
+                err,
+                &format!("Accessibility.getFullAXTree failed for {}", entry.ref_id),
+            )),
+        }
+    }
+
+    fn stale_ref_error(ref_id: &str, reason: &str) -> AppError {
+        AppError::new(ErrorCode::StaleRef, format!("ref {ref_id} {reason}"))
+            .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
+    }
+
+    async fn get_ref_text(&mut self, entry: &RefEntry) -> Result<String, AppError> {
+        let ax_raw = self.fetch_live_ax_tree_for_ref(entry).await?;
+        if find_live_ax_node(&ax_raw, entry.key.backend_dom_node_id).is_none() {
+            return Err(Self::stale_ref_error(
+                &entry.ref_id,
+                "is no longer present in the accessibility tree",
+            ));
+        }
+
+        if let Some(text) = find_ax_text(&ax_raw, entry.key.backend_dom_node_id) {
+            if !text.is_empty() {
+                return Ok(text);
             }
-            Err(err)
-                if entry.key.session_id == self.frame_tree.page_session_id()
-                    && is_session_gone_error(&err) =>
-            {
-                return Err(self.map_main_session_err(err));
-            }
-            Err(_) => {}
         }
 
         match self
@@ -979,10 +1035,7 @@ impl SessionRuntime {
                 if let Some(node) = desc.get("node") {
                     let mut out = String::new();
                     collect_dom_text(node, &mut out);
-                    let trimmed = out.trim().to_string();
-                    if !trimmed.is_empty() {
-                        return Ok(trimmed);
-                    }
+                    return Ok(out.trim().to_string());
                 }
             }
             Err(err)
@@ -992,39 +1045,61 @@ impl SessionRuntime {
                 return Err(self.map_main_session_err(err));
             }
             Err(_) => {}
-        }
-
-        Ok(entry.name.clone())
-    }
-
-    async fn get_ref_value(&mut self, entry: &RefEntry) -> Result<String, AppError> {
-        match self
-            .cdp
-            .ax_get_full_tree(&entry.key.session_id, None, None)
-            .await
-        {
-            Ok(ax_raw) => {
-                if let Some(val) = find_ax_value(&ax_raw, entry.key.backend_dom_node_id) {
-                    return Ok(val);
-                }
-            }
-            Err(err)
-                if entry.key.session_id == self.frame_tree.page_session_id()
-                    && is_session_gone_error(&err) =>
-            {
-                return Err(self.map_main_session_err(err));
-            }
-            Err(_) => {}
-        }
-
-        if let Some(val) = self.get_ref_attr(entry, "value").await? {
-            return Ok(val);
         }
 
         Ok(String::new())
     }
 
+    async fn get_ref_value(&mut self, entry: &RefEntry) -> Result<String, AppError> {
+        let ax_raw = self.fetch_live_ax_tree_for_ref(entry).await?;
+        let Some(node) = find_live_ax_node(&ax_raw, entry.key.backend_dom_node_id) else {
+            return Err(Self::stale_ref_error(
+                &entry.ref_id,
+                "is no longer present in the accessibility tree",
+            ));
+        };
+
+        if let Some(val) = node.pointer("/value/value") {
+            match val {
+                Value::String(s) => return Ok(s.clone()),
+                Value::Number(n) => return Ok(n.to_string()),
+                Value::Bool(b) => return Ok(b.to_string()),
+                _ => {}
+            }
+        }
+
+        // Real Chrome omits `value` on live empty form controls; do NOT fall back to stale HTML attributes.
+        let ax_role = node
+            .pointer("/role/value")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if is_live_value_control_role(&entry.role) || is_live_value_control_role(ax_role) {
+            return Ok(String::new());
+        }
+
+        Ok(self
+            .get_ref_attr_from_dom(entry, "value")
+            .await?
+            .unwrap_or_default())
+    }
+
     async fn get_ref_attr(
+        &mut self,
+        entry: &RefEntry,
+        attr_name: &str,
+    ) -> Result<Option<String>, AppError> {
+        let ax_raw = self.fetch_live_ax_tree_for_ref(entry).await?;
+        if find_live_ax_node(&ax_raw, entry.key.backend_dom_node_id).is_none() {
+            return Err(Self::stale_ref_error(
+                &entry.ref_id,
+                "is no longer present in the accessibility tree",
+            ));
+        }
+
+        self.get_ref_attr_from_dom(entry, attr_name).await
+    }
+
+    async fn get_ref_attr_from_dom(
         &mut self,
         entry: &RefEntry,
         attr_name: &str,
@@ -1081,20 +1156,123 @@ impl SessionRuntime {
         Ok(find_attr_pair(&inline_attrs, attr_name).map(ToString::to_string))
     }
 
+    async fn refresh_refs_for_annotation(
+        &mut self,
+        full_page_scroll: Option<(f64, f64)>,
+    ) -> Result<Vec<RefEntry>, AppError> {
+        let main_sid = self.frame_tree.page_session_id().to_string();
+        let mut entries: Vec<RefEntry> =
+            self.snapshot_store.entries().into_iter().cloned().collect();
+        let mut transforms: HashMap<String, Option<FrameTransform>> = HashMap::new();
+
+        for entry in &entries {
+            if transforms.contains_key(&entry.key.session_id) {
+                continue;
+            }
+            if !self.frame_tree.has_session(&entry.key.session_id) {
+                transforms.insert(entry.key.session_id.clone(), None);
+                continue;
+            }
+            match resolve_frame_transform(&self.cdp, &self.frame_tree, &entry.key.session_id).await
+            {
+                Ok(tr) => {
+                    transforms.insert(entry.key.session_id.clone(), Some(tr));
+                }
+                Err(err) if is_session_gone_error(&err) && entry.key.session_id == main_sid => {
+                    return Err(self.map_main_session_err(err));
+                }
+                Err(_) => {
+                    transforms.insert(entry.key.session_id.clone(), None);
+                }
+            }
+        }
+
+        let tasks: Vec<(usize, String, i64, Option<FrameTransform>)> = entries
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let tr = transforms.get(&entry.key.session_id).and_then(Clone::clone);
+                (
+                    idx,
+                    entry.key.session_id.clone(),
+                    entry.key.backend_dom_node_id,
+                    tr,
+                )
+            })
+            .collect();
+
+        let results = stream::iter(tasks)
+            .map(|(idx, sid, bid, transform)| {
+                let cdp = self.cdp.clone();
+                async move {
+                    let Some(tr) = transform else {
+                        return (idx, sid, Ok(None));
+                    };
+                    match cdp.dom_get_box_model(&sid, bid).await {
+                        Ok(val) => {
+                            let rect = extract_quad_rect(&val, true)
+                                .and_then(|local_rect| translate_and_clip(local_rect, &tr))
+                                .map(|mut r| {
+                                    if let Some((sx, sy)) = full_page_scroll {
+                                        r.x += sx;
+                                        r.y += sy;
+                                    }
+                                    r
+                                });
+                            (idx, sid, Ok(rect))
+                        }
+                        Err(err) => (idx, sid, Err(err)),
+                    }
+                }
+            })
+            .buffer_unordered(ANNOTATION_BOX_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+
+        for (idx, sid, res) in results {
+            match res {
+                Ok(rect) => {
+                    entries[idx].viewport_box = rect;
+                }
+                Err(err) => {
+                    if sid == main_sid && is_session_gone_error(&err) {
+                        return Err(self.map_main_session_err(err));
+                    }
+                    entries[idx].viewport_box = None;
+                }
+            }
+        }
+
+        Ok(entries)
+    }
+
     async fn cmd_screenshot(
         &mut self,
         explicit_path: Option<PathBuf>,
         full_page: bool,
         annotate: bool,
+        timeout_ms: Option<u64>,
     ) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let main_sid = self.frame_tree.page_session_id().to_string();
+        let target_id = self.frame_tree.target_id().to_string();
+        let _ = self.cdp.activate_target(&target_id).await;
+
+        let capture_timeout_ms = timeout_ms.unwrap_or(DEFAULT_SCREENSHOT_TIMEOUT_MS).max(1);
+        let capture_timeout = Duration::from_millis(capture_timeout_ms);
         let b64 = match self
             .cdp
-            .page_capture_screenshot(&main_sid, "png", full_page)
+            .page_capture_screenshot_with_timeout(&main_sid, "png", full_page, capture_timeout)
             .await
         {
             Ok(v) => v,
+            Err(err) if err.code == ErrorCode::ConnectTimeout => {
+                return Err(AppError::new(
+                    ErrorCode::ConnectTimeout,
+                    format!("timed out after {capture_timeout_ms}ms capturing screenshot"),
+                )
+                .with_hint("Ensure the tab is active or increase --timeout."));
+            }
             Err(err) => return Err(self.map_main_session_err(err)),
         };
         let cleaned: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
@@ -1110,20 +1288,44 @@ impl SessionRuntime {
         let (png_width, png_height) = read_png_dimensions(&raw_png)?;
 
         let final_png = if annotate {
+            if self.snapshot_store.entries().is_empty() {
+                if let Err(err) = capture_snapshot(
+                    &self.cdp,
+                    &self.frame_tree,
+                    &mut self.snapshot_store,
+                    SnapshotOpts {
+                        interactive_only: true,
+                        delta: false,
+                        max_depth: None,
+                    },
+                )
+                .await
+                {
+                    return Err(self.map_main_session_err(err));
+                }
+            }
             let metrics = match self.cdp.page_get_layout_metrics(&main_sid).await {
                 Ok(v) => v,
                 Err(err) => return Err(self.map_main_session_err(err)),
             };
             let ((css_viewport_width, _css_viewport_height), layout_dpr) =
                 parse_layout_metrics(&metrics);
+            let scroll_offset = parse_scroll_offset(&metrics);
+            let content_width = parse_content_size(&metrics).map(|(w, _)| w);
+            let expected_css_width = if full_page {
+                content_width.map_or(css_viewport_width, |cw| cw.max(css_viewport_width))
+            } else {
+                css_viewport_width
+            };
             // Real Chrome's Page.getLayoutMetrics omits devicePixelRatio (defaults to 1.0);
             // derive the actual physical-to-CSS pixel ratio from the captured PNG header width.
-            let effective_dpr = if css_viewport_width > 0.0 {
-                png_width as f64 / css_viewport_width
+            let effective_dpr = if expected_css_width > 0.0 {
+                png_width as f64 / expected_css_width
             } else {
                 layout_dpr
             };
-            let refs: Vec<RefEntry> = self.snapshot_store.entries().into_iter().cloned().collect();
+            let full_page_scroll = if full_page { Some(scroll_offset) } else { None };
+            let refs = self.refresh_refs_for_annotation(full_page_scroll).await?;
             annotate_png(&raw_png, &refs, effective_dpr)?
         } else {
             raw_png
@@ -1343,6 +1545,9 @@ impl SessionRuntime {
         {
             return Err(self.map_main_session_err(err));
         }
+        if let Err(err) = self.human.move_caret_to_end(&driver).await {
+            return Err(self.map_main_session_err(err));
+        }
         if let Err(err) = self
             .human
             .type_text(&driver, text, target.suppress_typos)
@@ -1429,12 +1634,30 @@ impl SessionRuntime {
                 self.ensure_target_alive()?;
 
                 let mut found = false;
-                let mut sessions = vec![self.frame_tree.page_session_id().to_string()];
-                for child in self.frame_tree.child_sessions() {
-                    sessions.push(child.session_id);
+                let main_sid = self.frame_tree.page_session_id().to_string();
+                let main_frame_id = self.frame_tree.main_frame_id().to_string();
+                let child_sessions = self.frame_tree.child_sessions();
+                let oopif_frame_ids: HashSet<String> =
+                    child_sessions.iter().map(|c| c.frame_id.clone()).collect();
+
+                let mut targets: Vec<(String, Option<String>)> = vec![(main_sid.clone(), None)];
+                if let Ok(frame_tree_val) = self.cdp.page_get_frame_tree(&main_sid).await {
+                    let mut same_origin_ids = Vec::new();
+                    collect_same_origin_frames(
+                        &frame_tree_val,
+                        &main_frame_id,
+                        &oopif_frame_ids,
+                        &mut same_origin_ids,
+                    );
+                    for fid in same_origin_ids {
+                        targets.push((main_sid.clone(), Some(fid)));
+                    }
                 }
-                for sid in sessions {
-                    if let Ok(raw) = self.cdp.ax_get_full_tree(&sid, None, None).await {
+                for child in child_sessions {
+                    targets.push((child.session_id, None));
+                }
+                for (sid, fid) in targets {
+                    if let Ok(raw) = self.cdp.ax_get_full_tree(&sid, fid.as_deref(), None).await {
                         if ax_tree_contains_text(&raw, substr) {
                             found = true;
                             break;
@@ -1524,6 +1747,7 @@ impl SessionRuntime {
         last_url: Option<String>,
     ) -> Result<(), AppError> {
         let new_tree = attach_and_init_page(&self.cdp, target_id).await?;
+        let _ = self.cdp.activate_target(target_id).await;
         if !self.frame_tree.is_target_gone() && self.frame_tree.target_id() != target_id {
             let old_sid = self.frame_tree.page_session_id().to_string();
             let _ = self
@@ -1587,6 +1811,7 @@ impl SessionRuntime {
             })?;
 
         if chosen.target_id == self.frame_tree.target_id() && !self.frame_tree.is_target_gone() {
+            let _ = self.cdp.activate_target(&chosen.target_id).await;
             return Ok(json!({
                 "target_id": chosen.target_id,
                 "url": chosen.url,
@@ -1621,7 +1846,10 @@ impl SessionRuntime {
                 }
                 explicit
             }
-            None => self.frame_tree.target_id().to_string(),
+            None => {
+                self.ensure_target_alive()?;
+                self.frame_tree.target_id().to_string()
+            }
         };
 
         let all = self.cdp.get_targets().await.unwrap_or_default();
@@ -1671,7 +1899,10 @@ impl SessionRuntime {
 
     async fn cleanup_on_close(&mut self, keep_tab: bool) {
         if self.is_owned_chrome {
-            let _ = self.cdp.browser_close().await;
+            let _ = self
+                .cdp
+                .browser_close_with_timeout(Duration::from_secs(3))
+                .await;
             if let Some(pid) = self.owned_chrome_pid {
                 terminate_pid_gracefully(pid, CHROME_CLOSE_GRACE).await;
             }
@@ -1681,7 +1912,10 @@ impl SessionRuntime {
         } else if !keep_tab {
             let targets = self.owned_targets.clone();
             for tid in targets {
-                let _ = self.cdp.close_target(&tid).await;
+                let _ = self
+                    .cdp
+                    .close_target_with_timeout(&tid, Duration::from_secs(3))
+                    .await;
             }
         }
         remove_meta(&self.home, &self.session);
@@ -1762,6 +1996,23 @@ fn find_attr_pair<'a>(attrs: &'a [String], name: &str) -> Option<&'a str> {
     None
 }
 
+fn find_live_ax_node(raw: &Value, backend_dom_node_id: i64) -> Option<&Value> {
+    raw.get("nodes")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|n| {
+            n.get("backendDOMNodeId").and_then(Value::as_i64) == Some(backend_dom_node_id)
+                && !n.get("ignored").and_then(Value::as_bool).unwrap_or(false)
+        })
+}
+
+fn is_live_value_control_role(role: &str) -> bool {
+    matches!(
+        role.to_ascii_lowercase().as_str(),
+        "textbox" | "searchbox" | "combobox" | "spinbutton" | "slider"
+    )
+}
+
 fn find_ax_text(raw: &Value, backend_dom_node_id: i64) -> Option<String> {
     let nodes = raw.get("nodes").and_then(Value::as_array)?;
     let mut by_id = std::collections::HashMap::with_capacity(nodes.len());
@@ -1814,23 +2065,6 @@ fn find_ax_text(raw: &Value, backend_dom_node_id: i64) -> Option<String> {
     } else {
         Some(parts.join(" "))
     }
-}
-
-fn find_ax_value(raw: &Value, backend_dom_node_id: i64) -> Option<String> {
-    let nodes = raw.get("nodes").and_then(Value::as_array)?;
-    for node in nodes {
-        if node.get("backendDOMNodeId").and_then(Value::as_i64) == Some(backend_dom_node_id) {
-            if let Some(val) = node.pointer("/value/value") {
-                return match val {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Number(n) => Some(n.to_string()),
-                    Value::Bool(b) => Some(b.to_string()),
-                    _ => None,
-                };
-            }
-        }
-    }
-    None
 }
 
 fn collect_dom_text(node: &Value, out: &mut String) {

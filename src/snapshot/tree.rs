@@ -230,6 +230,7 @@ struct AxNode {
 struct SessionAxTree {
     session_id: String,
     default_frame_id: String,
+    is_session_root: bool,
     nodes: HashMap<String, AxNode>,
     root_ids: Vec<String>,
     /// Extra same-origin child frame trees keyed by owner `frame_id`.
@@ -339,7 +340,7 @@ pub async fn capture_snapshot(
     let (url, title) = parse_url_and_title(nav_history_res, &frame_tree_val)?;
 
     let main_ax_raw = cdp.ax_get_full_tree(main_sid, None, None).await?;
-    let mut main_ax = parse_session_ax_tree(main_sid, main_frame_id, &main_ax_raw);
+    let mut main_ax = parse_session_ax_tree(main_sid, main_frame_id, true, &main_ax_raw);
 
     let oopif_sessions = frame_tree.child_sessions();
     let oopif_frame_ids: HashSet<String> =
@@ -360,7 +361,7 @@ pub async fn capture_snapshot(
             continue;
         }
         if let Ok(raw) = cdp.ax_get_full_tree(main_sid, Some(&child_fid), None).await {
-            let child_tree = parse_session_ax_tree(main_sid, &child_fid, &raw);
+            let child_tree = parse_session_ax_tree(main_sid, &child_fid, false, &raw);
             if !child_tree.nodes.is_empty() {
                 if let Ok(owner_res) = cdp.dom_get_frame_owner(main_sid, &child_fid).await {
                     if let Some(owner_bid) = owner_res.get("backendNodeId").and_then(Value::as_i64)
@@ -389,7 +390,7 @@ pub async fn capture_snapshot(
         let Ok(ax_raw) = cdp.ax_get_full_tree(&session.session_id, None, None).await else {
             continue;
         };
-        let ax_tree = parse_session_ax_tree(&session.session_id, &session.frame_id, &ax_raw);
+        let ax_tree = parse_session_ax_tree(&session.session_id, &session.frame_id, true, &ax_raw);
         prepared_oopifs.push(PreparedChildOopif {
             session,
             owner_backend_node_id,
@@ -599,28 +600,32 @@ fn render_session_tree(
     }
 
     // Splice any child OOPIFs owned by this session that were not matched to an AX Iframe node.
-    if let Some(indices) = ctx.oopifs_by_parent.get(&ax_tree.session_id) {
-        for &idx in indices {
-            if visited_oopifs.insert(idx) {
-                let child = &ctx.prepared_oopifs[idx];
-                let indent = "  ".repeat(depth);
-                lines.push(format!(
-                    "{indent}- [iframe url=\"{}\"]",
-                    escape_attr(&child.session.url)
-                ));
-                render_session_tree(
-                    ctx,
-                    &child.ax_tree,
-                    depth + 1,
-                    visited_oopifs,
-                    visited_same_origin,
-                    visiting_nodes,
-                    drafts,
-                    key_to_draft_idx,
-                    ref_slots,
-                    readable_text,
-                    lines,
-                );
+    // Guard with `is_session_root` so same-origin subframes (which share `main_sid`) never
+    // swallow sibling OOPIFs belonging to the parent document.
+    if ax_tree.is_session_root {
+        if let Some(indices) = ctx.oopifs_by_parent.get(&ax_tree.session_id) {
+            for &idx in indices {
+                if visited_oopifs.insert(idx) {
+                    let child = &ctx.prepared_oopifs[idx];
+                    let indent = "  ".repeat(depth);
+                    lines.push(format!(
+                        "{indent}- [iframe url=\"{}\"]",
+                        escape_attr(&child.session.url)
+                    ));
+                    render_session_tree(
+                        ctx,
+                        &child.ax_tree,
+                        depth + 1,
+                        visited_oopifs,
+                        visited_same_origin,
+                        visiting_nodes,
+                        drafts,
+                        key_to_draft_idx,
+                        ref_slots,
+                        readable_text,
+                        lines,
+                    );
+                }
             }
         }
     }
@@ -1207,6 +1212,40 @@ pub(crate) fn parse_layout_metrics(metrics: &Value) -> ((f64, f64), f64) {
     ((width, height), dpr)
 }
 
+pub(crate) fn parse_scroll_offset(metrics: &Value) -> (f64, f64) {
+    let page_x = metrics
+        .pointer("/cssVisualViewport/pageX")
+        .or_else(|| metrics.pointer("/visualViewport/pageX"))
+        .or_else(|| metrics.pointer("/cssLayoutViewport/pageX"))
+        .or_else(|| metrics.pointer("/layoutViewport/pageX"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let page_y = metrics
+        .pointer("/cssVisualViewport/pageY")
+        .or_else(|| metrics.pointer("/visualViewport/pageY"))
+        .or_else(|| metrics.pointer("/cssLayoutViewport/pageY"))
+        .or_else(|| metrics.pointer("/layoutViewport/pageY"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    (page_x, page_y)
+}
+
+pub(crate) fn parse_content_size(metrics: &Value) -> Option<(f64, f64)> {
+    let width = metrics
+        .pointer("/cssContentSize/width")
+        .or_else(|| metrics.pointer("/contentSize/width"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)?;
+    let height = metrics
+        .pointer("/cssContentSize/height")
+        .or_else(|| metrics.pointer("/contentSize/height"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)?;
+    Some((width, height))
+}
+
 fn parse_url_and_title(
     nav_history_res: Result<Value, AppError>,
     frame_tree_val: &Value,
@@ -1249,7 +1288,7 @@ fn parse_url_and_title(
     }
 }
 
-fn collect_same_origin_frames(
+pub(crate) fn collect_same_origin_frames(
     frame_tree_val: &Value,
     main_frame_id: &str,
     oopif_frame_ids: &HashSet<String>,
@@ -1285,7 +1324,12 @@ fn has_nodes_for_frame(ax_tree: &SessionAxTree, frame_id: &str) -> bool {
         .any(|n| n.frame_id.as_deref() == Some(frame_id))
 }
 
-fn parse_session_ax_tree(session_id: &str, default_frame_id: &str, raw: &Value) -> SessionAxTree {
+fn parse_session_ax_tree(
+    session_id: &str,
+    default_frame_id: &str,
+    is_session_root: bool,
+    raw: &Value,
+) -> SessionAxTree {
     let parsed = parse_ax_nodes(raw);
     let mut nodes: HashMap<String, AxNode> = HashMap::with_capacity(parsed.len());
     let mut order: Vec<String> = Vec::with_capacity(parsed.len());
@@ -1310,6 +1354,7 @@ fn parse_session_ax_tree(session_id: &str, default_frame_id: &str, raw: &Value) 
     SessionAxTree {
         session_id: session_id.to_string(),
         default_frame_id: default_frame_id.to_string(),
+        is_session_root,
         nodes,
         root_ids,
         same_origin_children: HashMap::new(),

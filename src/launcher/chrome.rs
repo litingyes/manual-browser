@@ -463,6 +463,23 @@ async fn fetch_json_version_ws_url(base_url: &Url, timeout: Duration) -> Result<
                 ));
             }
             raw.extend_from_slice(&buf[..n]);
+            if let Some((headers, body)) = split_http_response(&raw) {
+                if is_chunked_transfer(headers) {
+                    if decode_chunked_body(body).is_some() {
+                        break;
+                    }
+                } else if let Some(content_len) = parse_content_length(headers) {
+                    if content_len > MAX_HTTP_RESPONSE_BYTES {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "HTTP Content-Length exceeded 1 MiB limit",
+                        ));
+                    }
+                    if body.len() >= content_len {
+                        break;
+                    }
+                }
+            }
         }
         Ok::<(), std::io::Error>(())
     })
@@ -512,6 +529,8 @@ async fn fetch_json_version_ws_url(base_url: &Url, timeout: Duration) -> Result<
                 "invalid chunked HTTP body in /json/version response",
             )
         })?
+    } else if let Some(content_len) = parse_content_length(headers_raw) {
+        body_raw[..body_raw.len().min(content_len)].to_vec()
     } else {
         body_raw.to_vec()
     };
@@ -557,6 +576,17 @@ fn parse_http_status(headers: &str) -> Option<u16> {
         return None;
     }
     parts.next()?.parse::<u16>().ok()
+}
+
+fn parse_content_length(headers: &str) -> Option<usize> {
+    headers.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    })
 }
 
 fn is_chunked_transfer(headers: &str) -> bool {
@@ -752,6 +782,39 @@ mod tests {
         assert_eq!(from_port, "ws://127.0.0.1:9222/devtools/browser/test");
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_resolve_cdp_ws_url_keep_alive_without_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let body = r#"{"webSocketDebuggerUrl":"ws://127.0.0.1:9222/devtools/browser/keep"}"#;
+            // Intentionally omit space after `Content-Length:` and keep socket open (matches real Chrome).
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length:{}\r\nContent-Type:application/json; charset=UTF-8\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+
+        let start = std::time::Instant::now();
+        let ws = resolve_cdp_ws_url(&port.to_string(), Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(ws, "ws://127.0.0.1:9222/devtools/browser/keep");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "keep-alive /json/version should return immediately, took {:?}",
+            start.elapsed()
+        );
+        server.abort();
     }
 
     #[test]

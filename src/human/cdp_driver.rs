@@ -5,14 +5,20 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::cdp::CdpClient;
-use crate::error::AppError;
-use crate::human::driver::{InputDriver, KeySpec, MOD_ALT, MOD_CTRL, MOD_META, MouseButton};
+use crate::error::{AppError, ErrorCode};
+use crate::human::driver::{
+    InputDriver, KeySpec, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, MouseButton,
+};
+
+const DEFAULT_MOUSE_EVENT_TIMEOUT: Duration = Duration::from_secs(2);
+const OCCLUSION_WAKE_SETTLE: Duration = Duration::from_millis(150);
 
 /// Clean CDP [`InputDriver`] dispatching strictly through `Input.*` on `page_session_id`.
 #[derive(Clone)]
 pub struct CdpInputDriver {
     client: CdpClient,
     page_session_id: String,
+    event_timeout: Duration,
 }
 
 impl CdpInputDriver {
@@ -21,12 +27,70 @@ impl CdpInputDriver {
         Self {
             client,
             page_session_id: page_session_id.into(),
+            event_timeout: DEFAULT_MOUSE_EVENT_TIMEOUT,
         }
+    }
+
+    /// Overrides the per-event timeout used before triggering `Page.bringToFront` recovery.
+    pub fn with_event_timeout(mut self, timeout: Duration) -> Self {
+        self.event_timeout = timeout;
+        self
     }
 
     /// Returns the main page CDP session ID targeted by this driver.
     pub fn page_session_id(&self) -> &str {
         &self.page_session_id
+    }
+
+    async fn dispatch_mouse_with_occlusion_recovery(
+        &self,
+        event_type: &str,
+        params: Value,
+    ) -> Result<(), AppError> {
+        let first = self
+            .client
+            .input_dispatch_mouse_event_with_timeout(
+                &self.page_session_id,
+                params.clone(),
+                self.event_timeout,
+            )
+            .await;
+        match first {
+            Ok(()) => Ok(()),
+            Err(err) if err.code == ErrorCode::ConnectTimeout => {
+                // On macOS, minimized/hidden Chrome windows suspend BeginMainFrame and stall
+                // mouseMoved/mouseWheel indefinitely; wake the target and retry once.
+                let _ = self.client.page_bring_to_front(&self.page_session_id).await;
+                if !is_debug_instant() {
+                    tokio::time::sleep(OCCLUSION_WAKE_SETTLE).await;
+                }
+                let retry_timeout = self.event_timeout.max(Duration::from_secs(3));
+                match self
+                    .client
+                    .input_dispatch_mouse_event_with_timeout(
+                        &self.page_session_id,
+                        params,
+                        retry_timeout,
+                    )
+                    .await
+                {
+                    Ok(()) => Ok(()),
+                    Err(retry_err) if retry_err.code == ErrorCode::ConnectTimeout => {
+                        Err(AppError::new(
+                            ErrorCode::ConnectTimeout,
+                            format!(
+                                "timed out dispatching {event_type} input: Chrome window may be minimized, hidden, or occluded on another Space"
+                            ),
+                        )
+                        .with_hint(
+                            "Bring the Chrome window onto the active desktop/Space and retry.",
+                        ))
+                    }
+                    Err(retry_err) => Err(retry_err),
+                }
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -36,6 +100,20 @@ fn is_debug_instant() -> bool {
 
 fn should_emit_char_event(key: &KeySpec) -> bool {
     key.text.is_some() && (key.modifiers & (MOD_ALT | MOD_CTRL | MOD_META)) == 0
+}
+
+fn macos_editing_command(key: &KeySpec) -> Option<&'static str> {
+    match (key.modifiers, key.code.as_str()) {
+        (MOD_META, "KeyA") => Some("selectAll"),
+        (MOD_META, "KeyC") => Some("copy"),
+        (MOD_META, "KeyV") => Some("paste"),
+        (MOD_META, "KeyX") => Some("cut"),
+        (MOD_META, "KeyZ") => Some("undo"),
+        (m, "KeyZ") if m == (MOD_META | MOD_SHIFT) => Some("redo"),
+        (MOD_META, "ArrowDown") => Some("moveToEndOfDocument"),
+        (MOD_META, "ArrowUp") => Some("moveToBeginningOfDocument"),
+        _ => None,
+    }
 }
 
 fn build_key_params(event_type: &str, key: &KeySpec, include_text: bool) -> Value {
@@ -53,13 +131,11 @@ fn build_key_params(event_type: &str, key: &KeySpec, include_text: bool) -> Valu
             params["text"] = json!(text);
         }
     }
-    // macOS Chrome ignores synthetic Meta+a without an explicit CDP editing command.
-    if cfg!(target_os = "macos")
-        && event_type == "rawKeyDown"
-        && key.modifiers == MOD_META
-        && key.code == "KeyA"
-    {
-        params["commands"] = json!(["selectAll"]);
+    // macOS Chrome ignores synthetic Meta editing shortcuts without an explicit CDP command.
+    if cfg!(target_os = "macos") && event_type == "rawKeyDown" {
+        if let Some(cmd) = macos_editing_command(key) {
+            params["commands"] = json!([cmd]);
+        }
     }
     params
 }
@@ -67,16 +143,15 @@ fn build_key_params(event_type: &str, key: &KeySpec, include_text: bool) -> Valu
 #[async_trait]
 impl InputDriver for CdpInputDriver {
     async fn mouse_move(&self, x: f64, y: f64) -> Result<(), AppError> {
-        self.client
-            .input_dispatch_mouse_event(
-                &self.page_session_id,
-                json!({
-                    "type": "mouseMoved",
-                    "x": x,
-                    "y": y,
-                }),
-            )
-            .await
+        self.dispatch_mouse_with_occlusion_recovery(
+            "mouseMoved",
+            json!({
+                "type": "mouseMoved",
+                "x": x,
+                "y": y,
+            }),
+        )
+        .await
     }
 
     async fn mouse_down(
@@ -122,18 +197,17 @@ impl InputDriver for CdpInputDriver {
     }
 
     async fn mouse_wheel(&self, x: f64, y: f64, dx: f64, dy: f64) -> Result<(), AppError> {
-        self.client
-            .input_dispatch_mouse_event(
-                &self.page_session_id,
-                json!({
-                    "type": "mouseWheel",
-                    "x": x,
-                    "y": y,
-                    "deltaX": dx,
-                    "deltaY": dy,
-                }),
-            )
-            .await
+        self.dispatch_mouse_with_occlusion_recovery(
+            "mouseWheel",
+            json!({
+                "type": "mouseWheel",
+                "x": x,
+                "y": y,
+                "deltaX": dx,
+                "deltaY": dy,
+            }),
+        )
+        .await
     }
 
     async fn key_down(&self, key: &KeySpec) -> Result<(), AppError> {
@@ -246,5 +320,21 @@ mod tests {
                 .get("commands")
                 .is_none()
         );
+
+        let meta_arrow_down = KeySpec {
+            key: "ArrowDown".to_string(),
+            code: "ArrowDown".to_string(),
+            text: None,
+            modifiers: MOD_META,
+            windows_virtual_key_code: Some(40),
+        };
+        let meta_down = build_key_params("rawKeyDown", &meta_arrow_down, false);
+        let meta_down_up = build_key_params("keyUp", &meta_arrow_down, false);
+        if cfg!(target_os = "macos") {
+            assert_eq!(meta_down["commands"], json!(["moveToEndOfDocument"]));
+        } else {
+            assert!(meta_down.get("commands").is_none());
+        }
+        assert!(meta_down_up.get("commands").is_none());
     }
 }

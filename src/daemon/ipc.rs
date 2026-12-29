@@ -74,9 +74,46 @@ pub fn session_dir(home: &Path, session: &SessionId) -> PathBuf {
     home.join("sessions").join(session.as_str())
 }
 
-/// Returns the Unix domain socket path for a session.
+fn fnv1a_64(input: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in input {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Returns the Unix domain socket path for a session, falling back to a short hashed path when
+/// the standard path would exceed macOS/Linux `sun_path` limits.
 pub fn socket_path(home: &Path, session: &SessionId) -> PathBuf {
-    session_dir(home, session).join("daemon.sock")
+    let standard = session_dir(home, session).join("daemon.sock");
+    #[cfg(unix)]
+    {
+        if standard.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_LEN {
+            return standard;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        let mut buf =
+            Vec::with_capacity(home.as_os_str().as_bytes().len() + 1 + session.as_str().len());
+        buf.extend_from_slice(home.as_os_str().as_bytes());
+        buf.push(0);
+        buf.extend_from_slice(session.as_str().as_bytes());
+        let hash = fnv1a_64(&buf);
+
+        let in_home = home.join("s").join(format!("{hash:016x}.sock"));
+        if in_home.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_LEN {
+            return in_home;
+        }
+        let in_tmp = std::env::temp_dir().join(format!("mb-{hash:016x}.sock"));
+        if in_tmp.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_LEN {
+            return in_tmp;
+        }
+        PathBuf::from(format!("/tmp/mb-{hash:016x}.sock"))
+    }
+    #[cfg(not(unix))]
+    {
+        standard
+    }
 }
 
 /// Returns the Windows TCP endpoint descriptor path for a session.
@@ -670,6 +707,22 @@ impl IpcListener {
                 .with_hint("Set MANUAL_BROWSER_HOME to a shorter directory path."));
             }
 
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    AppError::new(
+                        ErrorCode::DaemonError,
+                        format!(
+                            "failed to create Unix socket parent directory {}: {err}",
+                            parent.display()
+                        ),
+                    )
+                })?;
+                if parent.starts_with(home) {
+                    let _ =
+                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+
             if path.exists() {
                 if tokio::net::UnixStream::connect(&path).await.is_ok() {
                     return Err(already_running_err(session));
@@ -940,6 +993,35 @@ mod tests {
             .await
             .expect("lock must reacquire cleanly immediately after drop");
         drop(reacquired);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_long_session_socket_path_binds_within_sun_len() {
+        let short_id = &Uuid::new_v4().simple().to_string()[..8];
+        let home = std::env::temp_dir().join(format!(
+            "mb-long-home-{short_id}-abcdefghijklmnopqrstuvwxyz0123456789"
+        ));
+        let session = SessionId::parse(&"a".repeat(64)).unwrap();
+
+        let sock = socket_path(&home, &session);
+        assert!(
+            sock.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_LEN,
+            "socket path exceeds SUN_LEN ({} > {}): {}",
+            sock.as_os_str().len(),
+            MAX_UNIX_SOCKET_PATH_LEN,
+            sock.display()
+        );
+
+        let listener = IpcListener::bind(&home, &session).await.unwrap();
+        let (_stream, _token) = connect_ipc(&home, &session, Duration::from_secs(1))
+            .await
+            .unwrap();
+        drop(listener);
+        cleanup_ipc_files(&home, &session);
+        assert!(!sock.exists());
+
         let _ = std::fs::remove_dir_all(&home);
     }
 }
