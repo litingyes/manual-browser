@@ -1,6 +1,7 @@
 pub mod cdp;
 pub mod config;
 pub mod error;
+pub mod human;
 pub mod launcher;
 
 /// Embedded core skill markdown shipped inside the compiled binary.
