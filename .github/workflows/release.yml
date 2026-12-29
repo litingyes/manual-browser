@@ -244,14 +244,48 @@ jobs:
           test -f packages/npm/platforms/win32-x64-msvc/bin/manual-browser.exe
           node scripts/sync-npm-packages.mjs --check
 
-      - name: Publish @manual-browser/* platform packages
+      - name: Publish npm packages (skip already published)
+        shell: bash
         run: |
+          publish_if_missing() {
+            local dir="$1"
+            local pkg_name pkg_version pkg_state
+            pkg_name="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).name' "${dir}/package.json")"
+            pkg_version="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version' "${dir}/package.json")"
+            pkg_state="$(node -e '
+              const [name, version] = process.argv.slice(1);
+              const url = `https://registry.npmjs.org/${encodeURIComponent(name)}`;
+              (async () => {
+                const res = await fetch(url, { headers: { accept: "application/vnd.npm.install-v1+json" } });
+                if (res.status === 404) { console.log("missing"); return; }
+                if (!res.ok) {
+                  console.error(`Failed to query npm registry for ${name}: HTTP ${res.status}`);
+                  process.exit(1);
+                }
+                const data = await res.json();
+                console.log(Object.hasOwn(data.versions ?? {}, version) ? "exists" : "missing");
+              })().catch((err) => {
+                console.error(err);
+                process.exit(1);
+              });
+            ' "$pkg_name" "$pkg_version")"
+            if [ "$pkg_state" = "exists" ]; then
+              echo "Skipping ${pkg_name}@${pkg_version} (already published on npm)"
+              return 0
+            elif [ "$pkg_state" = "missing" ]; then
+              echo "Publishing ${pkg_name}@${pkg_version}..."
+              npm publish "$dir" --access public --provenance
+            else
+              echo "Unexpected registry check result for ${pkg_name}@${pkg_version}: ${pkg_state}" >&2
+              exit 1
+            fi
+          }
+
           for pkg in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc; do
-            npm publish "./packages/npm/platforms/${pkg}" --access public --provenance
+            publish_if_missing "./packages/npm/platforms/${pkg}"
           done
 
-      - name: Publish manual-browser wrapper package
-        run: npm publish ./packages/npm/manual-browser --access public --provenance
+          publish_if_missing "./packages/npm/manual-browser"
 
   publish-crates:
     name: Publish crate to crates.io
@@ -263,13 +297,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check if crate version is already published
+        id: check
+        shell: bash
+        run: |
+          version="${{ needs.verify.outputs.version }}"
+          http_status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -A 'manual-browser-release-ci (https://github.com/litingyes/manual-browser)' \
+            "https://crates.io/api/v1/crates/manual-browser/${version}")"
+          if [ "$http_status" = "200" ]; then
+            echo "Skipping crates.io publish: manual-browser@${version} is already published."
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+          elif [ "$http_status" = "404" ]; then
+            echo "manual-browser@${version} not yet published on crates.io."
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unexpected crates.io HTTP status ${http_status} when checking manual-browser@${version}" >&2
+            exit 1
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.check.outputs.already_published != 'true'
 
       - name: Authenticate with crates.io via Trusted Publishing
         id: auth
+        if: steps.check.outputs.already_published != 'true'
         uses: rust-lang/crates-io-auth-action@v1
 
       - name: Publish to crates.io
+        if: steps.check.outputs.already_published != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
