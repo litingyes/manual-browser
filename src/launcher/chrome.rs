@@ -79,12 +79,7 @@ fn discover_chrome_binary_with_env(
     }
 
     if let Some(path_var) = env_path {
-        let names = [
-            "google-chrome",
-            "google-chrome-stable",
-            "chromium",
-            "chromium-browser",
-        ];
+        let names = path_chrome_executable_names();
         for dir in std::env::split_paths(&path_var) {
             for name in names {
                 let candidate = dir.join(name);
@@ -102,6 +97,23 @@ fn discover_chrome_binary_with_env(
     .with_hint(
         "Install Google Chrome or pass --chrome-path <path> / set MANUAL_BROWSER_CHROME_PATH.",
     ))
+}
+
+fn path_chrome_executable_names() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        &["chrome.exe", "chromium.exe"]
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+        ]
+    }
 }
 
 fn os_default_chrome_candidates() -> Vec<PathBuf> {
@@ -243,7 +255,6 @@ pub async fn launch_isolated_chrome(opts: &LaunchOptions) -> Result<LaunchedChro
         }
     }
 
-    let spawn_time = SystemTime::now();
     let args = build_chrome_args(&opts.user_data_dir);
 
     let mut child = Command::new(&chrome_bin)
@@ -270,12 +281,18 @@ pub async fn launch_isolated_chrome(opts: &LaunchOptions) -> Result<LaunchedChro
         )
     })?;
 
+    // Profile is already unlocked and any pre-existing DevToolsActivePort was deleted above,
+    // so use UNIX_EPOCH to avoid false timeouts on filesystems with coarse/lagging mtime clocks.
     let active_port = tokio::select! {
-        port_res = wait_for_fresh_active_port(&opts.user_data_dir, spawn_time, opts.startup_timeout) => {
+        port_res = wait_for_fresh_active_port(
+            &opts.user_data_dir,
+            SystemTime::UNIX_EPOCH,
+            opts.startup_timeout,
+        ) => {
             match port_res {
                 Ok(port) => port,
                 Err(err) => {
-                    let _ = child.start_kill();
+                    terminate_and_reap(&mut child).await;
                     return Err(err);
                 }
             }
@@ -292,7 +309,7 @@ pub async fn launch_isolated_chrome(opts: &LaunchOptions) -> Result<LaunchedChro
 
     let reach_timeout = opts.startup_timeout.min(Duration::from_secs(2));
     if let Err(err) = verify_active_port_reachable(&active_port, reach_timeout).await {
-        let _ = child.start_kill();
+        terminate_and_reap(&mut child).await;
         return Err(err);
     }
 
@@ -301,6 +318,10 @@ pub async fn launch_isolated_chrome(opts: &LaunchOptions) -> Result<LaunchedChro
         child_pid,
         user_data_dir: opts.user_data_dir.clone(),
     })
+}
+
+async fn terminate_and_reap(child: &mut tokio::process::Child) {
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
 }
 
 /// Resolves `--cdp <port|url>` into a CDP WebSocket URL without touching HTTP for `ws://`/`wss://`.
@@ -731,5 +752,149 @@ mod tests {
         assert_eq!(from_port, "ws://127.0.0.1:9222/devtools/browser/test");
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn test_path_chrome_executable_names() {
+        let names = path_chrome_executable_names();
+        #[cfg(target_os = "windows")]
+        {
+            assert!(names.contains(&"chrome.exe"));
+            assert!(names.contains(&"chromium.exe"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(names.contains(&"google-chrome"));
+            assert!(names.contains(&"chromium"));
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_executable_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_launch_isolated_chrome_reaps_child_on_startup_failure() {
+        let dir = temp_test_dir("reap-failure");
+        let profile_dir = dir.join("profile");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let pid_file = dir.join("child.pid");
+        let script = dir.join("fake-chrome.sh");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let active_port_path = profile_dir.join("DevToolsActivePort");
+        // Write PID before DevToolsActivePort so the test never races shell startup;
+        // verify_active_port_reachable will fail on closed_port and trigger terminate_and_reap.
+        write_executable_script(
+            &script,
+            &format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nprintf '%s\\n/devtools/browser/dead\\n' '{closed_port}' > \"{}\"\nexec sleep 30\n",
+                pid_file.display(),
+                active_port_path.display(),
+            ),
+        );
+
+        let err = launch_isolated_chrome(&LaunchOptions {
+            chrome_path: Some(script),
+            user_data_dir: profile_dir,
+            startup_timeout: Duration::from_secs(3),
+        })
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.code, ErrorCode::ChromeRemoteDebuggingDisabled);
+
+        let pid_str = std::fs::read_to_string(&pid_file).unwrap();
+        let pid = pid_str.trim();
+        let alive_check = std::process::Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .unwrap();
+        assert!(
+            !alive_check.success(),
+            "expected failed-launch child PID {pid} to be killed and reaped"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_launch_isolated_chrome_times_out_and_cleans_up() {
+        let dir = temp_test_dir("reap-timeout");
+        let profile_dir = dir.join("profile");
+        let script = dir.join("fake-chrome-hang.sh");
+
+        write_executable_script(&script, "#!/bin/sh\nexec sleep 30\n");
+
+        let err = launch_isolated_chrome(&LaunchOptions {
+            chrome_path: Some(script),
+            user_data_dir: profile_dir,
+            startup_timeout: Duration::from_millis(150),
+        })
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.code, ErrorCode::ConnectTimeout);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_launch_isolated_chrome_tolerates_coarse_lagging_mtime() {
+        let dir = temp_test_dir("coarse-mtime");
+        let profile_dir = dir.join("profile");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+
+        // Pre-existing stale DevToolsActivePort must still be deleted before spawning.
+        std::fs::write(
+            profile_dir.join("DevToolsActivePort"),
+            "1\n/devtools/browser/stale\n",
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+
+        let script = dir.join("fake-chrome-coarse.sh");
+        let active_port_path = profile_dir.join("DevToolsActivePort");
+        write_executable_script(
+            &script,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n/devtools/browser/coarse\\n' '{port}' > \"{p}.tmp\"\ntouch -t 202001010000 \"{p}.tmp\"\nmv \"{p}.tmp\" \"{p}\"\nexec sleep 30\n",
+                p = active_port_path.display()
+            ),
+        );
+
+        let launched = launch_isolated_chrome(&LaunchOptions {
+            chrome_path: Some(script),
+            user_data_dir: profile_dir.clone(),
+            startup_timeout: Duration::from_secs(2),
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            launched.ws_url,
+            format!("ws://127.0.0.1:{port}/devtools/browser/coarse")
+        );
+
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &launched.child_pid.to_string()])
+            .status();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
