@@ -73,7 +73,7 @@ jobs:
         run: |
           pkg_files="$(cargo package --locked --list)"
           echo "$pkg_files"
-          if echo "$pkg_files" | grep -qE '^(docs/|packages/|\.github/|\.superpowers/)'; then
+          if echo "$pkg_files" | grep -qE '^(docs/|packages/|node_modules/|\.github/|\.superpowers/)'; then
             echo "Unexpected files found in cargo package --list" >&2
             exit 1
           fi
