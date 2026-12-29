@@ -2,7 +2,6 @@ import { defineConfig } from 'vitepress'
 
 export default defineConfig({
   title: 'manual-browser',
-  base: '/manual-browser/',
   description:
     'Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.',
   srcExclude: ['**/superpowers/**'],
@@ -10,8 +9,8 @@ export default defineConfig({
   lastUpdated: true,
 
   head: [
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/manual-browser/favicon.svg' }],
-    ['link', { rel: 'apple-touch-icon', sizes: '180x180', href: '/manual-browser/apple-touch-icon.png' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
+    ['link', { rel: 'apple-touch-icon', sizes: '180x180', href: '/apple-touch-icon.png' }],
   ],
 
   themeConfig: {
