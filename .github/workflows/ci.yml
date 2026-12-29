@@ -51,6 +51,9 @@ jobs:
       - name: Check npm package version sync
         run: node scripts/sync-npm-packages.mjs --check
 
+      - name: Test changelog generator
+        run: node scripts/test-changelog.mjs
+
       - name: Ensure no superpowers artifacts are tracked
         run: |
           if git ls-files | grep -qi superpowers; then

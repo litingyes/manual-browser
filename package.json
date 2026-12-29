@@ -7,6 +7,7 @@
     "docs:preview": "pnpm --filter docs preview",
     "sync:npm": "node scripts/sync-npm-packages.mjs",
     "check:npm": "node scripts/sync-npm-packages.mjs --check",
-    "test:npm": "node scripts/test-npm-shim.mjs"
+    "test:npm": "node scripts/test-npm-shim.mjs",
+    "test:changelog": "node scripts/test-changelog.mjs"
   }
 }

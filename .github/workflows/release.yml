@@ -53,6 +53,9 @@ jobs:
       - name: Check npm package version sync
         run: node scripts/sync-npm-packages.mjs --check
 
+      - name: Test changelog generator
+        run: node scripts/test-changelog.mjs
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -192,8 +195,19 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
+          node-version: "24"
+
+      - name: Ensure npm supports OIDC trusted publishing (>= 11.5.1)
+        shell: bash
+        run: |
+          npm_ver="$(npm --version)"
+          echo "Detected npm ${npm_ver}"
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map((n) => parseInt(n, 10) || 0);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            process.exit(ok ? 0 : 1);
+          ' "$npm_ver" || npm install -g npm@latest
+          echo "Using npm $(npm --version)"
 
       - uses: actions/download-artifact@v4
         with:
@@ -231,55 +245,101 @@ jobs:
           node scripts/sync-npm-packages.mjs --check
 
       - name: Publish @manual-browser/* platform packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           for pkg in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc; do
             npm publish "./packages/npm/platforms/${pkg}" --access public --provenance
           done
 
       - name: Publish manual-browser wrapper package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish ./packages/npm/manual-browser --access public --provenance
 
   publish-crates:
     name: Publish crate to crates.io
     needs: [verify, build, publish-npm]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Authenticate with crates.io via Trusted Publishing
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
       - name: Publish to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
 
   github-release:
-    name: Create GitHub Release
-    needs: [verify, build]
+    name: Update CHANGELOG & Create GitHub Release
+    needs: [verify, build, publish-npm, publish-crates]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - uses: actions/download-artifact@v4
         with:
           pattern: release-archive-*
           merge-multiple: true
           path: release-assets
 
-      - name: Generate SHA256SUMS and create release
+      - name: Generate release notes
+        shell: bash
+        run: |
+          node scripts/generate-changelog.mjs \
+            --tag "${GITHUB_REF_NAME}" \
+            --to "${GITHUB_SHA}" \
+            --notes-file "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Generate SHA256SUMS and create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
-          flags=()
-          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
-            flags+=(--prerelease)
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber
+            gh release edit "${GITHUB_REF_NAME}" \
+              --title "${GITHUB_REF_NAME}" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+          else
+            flags=()
+            if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "${GITHUB_REF_NAME}" release-assets/* \
+              --title "${GITHUB_REF_NAME}" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md" \
+              "${flags[@]}"
           fi
-          gh release create "${GITHUB_REF_NAME}" release-assets/* \
-            --title "${GITHUB_REF_NAME}" \
-            --generate-notes \
-            "${flags[@]}"
+
+      - name: Update CHANGELOG.md on release branch
+        shell: bash
+        run: |
+          git fetch origin release
+          git checkout -B release origin/release
+          node scripts/generate-changelog.mjs \
+            --tag "${GITHUB_REF_NAME}" \
+            --to "${GITHUB_SHA}" \
+            --update
+          if git diff --quiet -- CHANGELOG.md && git ls-files --error-unmatch CHANGELOG.md >/dev/null 2>&1; then
+            echo "CHANGELOG.md already up to date for ${GITHUB_REF_NAME}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "docs(changelog): update CHANGELOG.md for ${GITHUB_REF_NAME} [skip ci]"
+          git push origin HEAD:release
