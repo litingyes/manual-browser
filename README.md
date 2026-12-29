@@ -1,3 +1,10 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/public/logo-dark.svg">
+    <img alt="manual-browser logo" src="./docs/public/logo-light.svg" width="64" height="64">
+  </picture>
+</p>
+
 # manual-browser
 
 > **Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.**

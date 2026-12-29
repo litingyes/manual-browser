@@ -5,6 +5,10 @@ hero:
   name: manual-browser
   text: 像真人一样操作的浏览器自动化 CLI
   tagline: Browser automation that acts manual. 在本地 Chrome 上为 AI Agent 提供拟人节奏控制。
+  image:
+    light: /logo-light.svg
+    dark: /logo-dark.svg
+    alt: manual-browser
   actions:
     - theme: brand
       text: 快速开始

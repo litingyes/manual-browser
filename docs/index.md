@@ -5,6 +5,10 @@ hero:
   name: manual-browser
   text: Browser automation that acts manual.
   tagline: Human-paced CLI for AI agents on your local Chrome.
+  image:
+    light: /logo-light.svg
+    dark: /logo-dark.svg
+    alt: manual-browser
   actions:
     - theme: brand
       text: Get Started
