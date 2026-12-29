@@ -1,0 +1,10 @@
+{
+  "name": "manual-browser-workspace",
+  "private": true,
+  "scripts": {
+    "docs:dev": "pnpm --filter docs dev",
+    "docs:build": "pnpm --filter docs build",
+    "docs:preview": "pnpm --filter docs preview",
+    "sync:npm": "node scripts/sync-npm-packages.mjs"
+  }
+}
