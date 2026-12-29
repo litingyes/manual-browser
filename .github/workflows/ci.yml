@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - release
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-checks:
+    name: Rust lint & package check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Verify Cargo package contents
+        run: |
+          pkg_files="$(cargo package --allow-dirty --list)"
+          echo "$pkg_files"
+          if echo "$pkg_files" | grep -qE '^(docs/|packages/|\.github/|\.superpowers/)'; then
+            echo "Unexpected files found in cargo package --list" >&2
+            exit 1
+          fi
+
+      - name: Check npm package version sync
+        run: node scripts/sync-npm-packages.mjs --check
+
+      - name: Ensure no superpowers artifacts are tracked
+        run: |
+          if git ls-files | grep -qi superpowers; then
+            echo "Superpowers artifacts must not be tracked in git" >&2
+            exit 1
+          fi
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run cargo test
+        run: cargo test
+
+      - name: Build manual-browser binary
+        run: cargo build --bin manual-browser
+
+      - name: Test npm wrapper shim
+        run: node scripts/test-npm-shim.mjs
+
+  docs:
+    name: Build VitePress docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.31.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build VitePress site
+        run: pnpm --filter docs build

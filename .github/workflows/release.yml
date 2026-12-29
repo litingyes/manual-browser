@@ -1,0 +1,281 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify tag, metadata, tests & docs
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify tag matches Cargo.toml version
+        id: version
+        shell: bash
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          cargo_version="$(node -e '
+            const fs = require("node:fs");
+            const lines = fs.readFileSync("Cargo.toml", "utf8").split(/\r?\n/);
+            let inPkg = false;
+            for (const line of lines) {
+              const t = line.trim();
+              if (t.startsWith("[")) { inPkg = t === "[package]"; continue; }
+              if (inPkg) {
+                const m = t.match(/^version\s*=\s*"([^"]+)"/);
+                if (m) { console.log(m[1]); process.exit(0); }
+              }
+            }
+            process.exit(1);
+          ')"
+          echo "Tag version: ${tag_version}, Cargo.toml version: ${cargo_version}"
+          if [ "$tag_version" != "$cargo_version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}" >&2
+            exit 1
+          fi
+          echo "version=${cargo_version}" >> "$GITHUB_OUTPUT"
+
+      - name: Check npm package version sync
+        run: node scripts/sync-npm-packages.mjs --check
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run cargo test
+        run: cargo test --locked
+
+      - name: Verify Cargo package contents
+        run: |
+          pkg_files="$(cargo package --locked --list)"
+          echo "$pkg_files"
+          if echo "$pkg_files" | grep -qE '^(docs/|packages/|\.github/|\.superpowers/)'; then
+            echo "Unexpected files found in cargo package --list" >&2
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.31.0"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install docs dependencies & build VitePress site
+        run: pnpm install --frozen-lockfile && pnpm --filter docs build
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            npm_pkg: darwin-arm64
+            bin_ext: ""
+            archive_ext: tar.gz
+            cross_linux_arm64: false
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            npm_pkg: darwin-x64
+            bin_ext: ""
+            archive_ext: tar.gz
+            cross_linux_arm64: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            npm_pkg: linux-x64-gnu
+            bin_ext: ""
+            archive_ext: tar.gz
+            cross_linux_arm64: false
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            npm_pkg: linux-arm64-gnu
+            bin_ext: ""
+            archive_ext: tar.gz
+            cross_linux_arm64: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            npm_pkg: win32-x64-msvc
+            bin_ext: ".exe"
+            archive_ext: zip
+            cross_linux_arm64: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install aarch64 Linux cross-compiler
+        if: matrix.cross_linux_arm64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Build release binaries
+        shell: bash
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release --locked --target "${{ matrix.target }}" --bins
+
+      - name: Stage npm binary and release archive
+        shell: bash
+        run: |
+          bin_dir="target/${{ matrix.target }}/release"
+          ext="${{ matrix.bin_ext }}"
+          mkdir -p stage/npm stage/release stage/archive
+          cp "${bin_dir}/manual-browser${ext}" "stage/npm/manual-browser${ext}"
+          cp "${bin_dir}/manual-browser${ext}" "stage/archive/manual-browser${ext}"
+          cp "${bin_dir}/mb${ext}" "stage/archive/mb${ext}"
+          cp LICENSE README.md stage/archive/
+
+          archive_name="manual-browser-${GITHUB_REF_NAME}-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          if [ "${{ matrix.archive_ext }}" = "tar.gz" ]; then
+            tar -C stage/archive -czf "stage/release/${archive_name}" .
+          else
+            pwsh -NoProfile -Command "Compress-Archive -Path 'stage/archive/*' -DestinationPath 'stage/release/${archive_name}'"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-bin-${{ matrix.npm_pkg }}
+          path: stage/npm/manual-browser${{ matrix.bin_ext }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-archive-${{ matrix.target }}
+          path: stage/release/manual-browser-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+
+  publish-npm:
+    name: Publish npm packages
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-bin-darwin-arm64
+          path: packages/npm/platforms/darwin-arm64/bin
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-bin-darwin-x64
+          path: packages/npm/platforms/darwin-x64/bin
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-bin-linux-x64-gnu
+          path: packages/npm/platforms/linux-x64-gnu/bin
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-bin-linux-arm64-gnu
+          path: packages/npm/platforms/linux-arm64-gnu/bin
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-bin-win32-x64-msvc
+          path: packages/npm/platforms/win32-x64-msvc/bin
+
+      - name: Verify staged binaries and npm manifest sync
+        run: |
+          for pkg in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu; do
+            bin="packages/npm/platforms/${pkg}/bin/manual-browser"
+            test -f "$bin"
+            chmod +x "$bin"
+          done
+          test -f packages/npm/platforms/win32-x64-msvc/bin/manual-browser.exe
+          node scripts/sync-npm-packages.mjs --check
+
+      - name: Publish @manual-browser/* platform packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for pkg in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc; do
+            npm publish "./packages/npm/platforms/${pkg}" --access public --provenance
+          done
+
+      - name: Publish manual-browser wrapper package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish ./packages/npm/manual-browser --access public --provenance
+
+  publish-crates:
+    name: Publish crate to crates.io
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked
+
+  github-release:
+    name: Create GitHub Release
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-archive-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS and create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          flags=()
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            "${flags[@]}"
