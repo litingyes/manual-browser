@@ -459,12 +459,20 @@ pub async fn capture_snapshot(
     );
 
     // Batch `DOM.getBoxModel` lookups before committing stable ref IDs.
-    let box_results = stream::iter(drafts.iter().enumerate())
+    // Materialize owned task inputs so the future remains unconditionally `Send` across `.await`.
+    let box_tasks: Vec<(usize, String, i64, Option<FrameTransform>)> = drafts
+        .iter()
+        .enumerate()
         .map(|(idx, draft)| {
-            let cdp = cdp.clone();
             let sid = draft.key.session_id.clone();
             let bid = draft.key.backend_dom_node_id;
             let transform = transforms_by_session.get(&sid).cloned();
+            (idx, sid, bid, transform)
+        })
+        .collect();
+    let box_results = stream::iter(box_tasks)
+        .map(|(idx, sid, bid, transform)| {
+            let cdp = cdp.clone();
             async move {
                 let res = cdp.dom_get_box_model(&sid, bid).await.ok();
                 let rect = res

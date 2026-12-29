@@ -1,5 +1,6 @@
 pub mod cdp;
 pub mod config;
+pub mod daemon;
 pub mod error;
 pub mod human;
 pub mod launcher;
