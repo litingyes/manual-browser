@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::config::{SessionId, resolve_home_dir};
 use crate::daemon::ipc::{is_pid_alive, read_meta, try_probe_ipc};
 use crate::launcher::{
-    default_chrome_user_data_dir, discover_chrome_binary, read_default_chrome_active_port,
+    default_chrome_user_data_dir, discover_chrome_binary, read_active_port_from_dir,
     verify_active_port_reachable,
 };
 
@@ -36,42 +36,8 @@ pub async fn run_doctor_with(
     };
 
     let user_data_dir = default_chrome_user_data_dir();
-    let default_remote_debugging = match read_default_chrome_active_port() {
-        Ok(active) => match verify_active_port_reachable(&active, reach_timeout).await {
-            Ok(()) => json!({
-                "enabled": true,
-                "reachable": true,
-                "user_data_dir": user_data_dir.as_ref().map(|p| p.to_string_lossy()),
-                "dev_tools_active_port": user_data_dir
-                    .as_ref()
-                    .map(|p| p.join("DevToolsActivePort").to_string_lossy().into_owned()),
-                "port": active.port,
-                "ws_path": active.ws_path,
-            }),
-            Err(err) => json!({
-                "enabled": false,
-                "reachable": false,
-                "user_data_dir": user_data_dir.as_ref().map(|p| p.to_string_lossy()),
-                "dev_tools_active_port": user_data_dir
-                    .as_ref()
-                    .map(|p| p.join("DevToolsActivePort").to_string_lossy().into_owned()),
-                "port": active.port,
-                "ws_path": active.ws_path,
-                "hint": err.hint,
-                "error": err,
-            }),
-        },
-        Err(err) => json!({
-            "enabled": false,
-            "reachable": false,
-            "user_data_dir": user_data_dir.as_ref().map(|p| p.to_string_lossy()),
-            "dev_tools_active_port": user_data_dir
-                .as_ref()
-                .map(|p| p.join("DevToolsActivePort").to_string_lossy().into_owned()),
-            "hint": err.hint,
-            "error": err,
-        }),
-    };
+    let default_remote_debugging =
+        inspect_default_remote_debugging(user_data_dir.as_deref(), reach_timeout).await;
 
     let active_sessions = list_active_sessions(home).await;
 
@@ -82,6 +48,64 @@ pub async fn run_doctor_with(
         "default_remote_debugging": default_remote_debugging,
         "active_sessions": active_sessions,
     })
+}
+
+async fn inspect_default_remote_debugging(
+    user_data_dir: Option<&Path>,
+    reach_timeout: Duration,
+) -> Value {
+    let Some(dir) = user_data_dir else {
+        let err = crate::error::AppError::new(
+            crate::error::ErrorCode::ChromeRemoteDebuggingDisabled,
+            "could not determine default Google Chrome user data directory",
+        )
+        .with_hint("Open chrome://inspect/#remote-debugging in Google Chrome and enable remote debugging, or run with --profile <name> or --isolated, or run `manual-browser doctor`.");
+        return json!({
+            "enabled": false,
+            "reachable": false,
+            "user_data_dir": Value::Null,
+            "dev_tools_active_port": Value::Null,
+            "hint": err.hint,
+            "error": err,
+        });
+    };
+
+    let dev_tools_active_port = dir
+        .join("DevToolsActivePort")
+        .to_string_lossy()
+        .into_owned();
+    let user_data_dir_str = dir.to_string_lossy().into_owned();
+
+    match read_active_port_from_dir(dir) {
+        Ok(active) => match verify_active_port_reachable(&active, reach_timeout).await {
+            Ok(()) => json!({
+                "enabled": true,
+                "reachable": true,
+                "user_data_dir": user_data_dir_str,
+                "dev_tools_active_port": dev_tools_active_port,
+                "port": active.port,
+                "ws_path_present": true,
+            }),
+            Err(err) => json!({
+                "enabled": false,
+                "reachable": false,
+                "user_data_dir": user_data_dir_str,
+                "dev_tools_active_port": dev_tools_active_port,
+                "port": active.port,
+                "ws_path_present": true,
+                "hint": err.hint,
+                "error": err,
+            }),
+        },
+        Err(err) => json!({
+            "enabled": false,
+            "reachable": false,
+            "user_data_dir": user_data_dir_str,
+            "dev_tools_active_port": dev_tools_active_port,
+            "hint": err.hint,
+            "error": err,
+        }),
+    }
 }
 
 async fn list_active_sessions(home: &Path) -> Vec<Value> {
@@ -144,6 +168,7 @@ async fn list_active_sessions(home: &Path) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
 
     #[tokio::test]
     async fn test_doctor_json_envelope() {
@@ -161,5 +186,68 @@ mod tests {
                 .is_some_and(serde_json::Value::is_array),
             "missing `active_sessions` array"
         );
+        assert!(
+            report
+                .pointer("/default_remote_debugging/ws_path")
+                .is_none(),
+            "raw ws_path must not be emitted in doctor JSON"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_doctor_omits_raw_ws_path_uuid_in_reachable_and_unreachable_states() {
+        let secret_uuid = "secret-browser-uuid-9f8e7d6c5b4a";
+        let dir = std::env::temp_dir().join(format!(
+            "manual-browser-doctor-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Reachable port case
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            dir.join("DevToolsActivePort"),
+            format!("{live_port}\n/devtools/browser/{secret_uuid}\n"),
+        )
+        .unwrap();
+
+        let reachable =
+            inspect_default_remote_debugging(Some(&dir), Duration::from_millis(500)).await;
+        let reachable_json = serde_json::to_string(&reachable).unwrap();
+        assert_eq!(reachable["enabled"], true);
+        assert_eq!(reachable["reachable"], true);
+        assert_eq!(reachable["port"], live_port);
+        assert_eq!(reachable["ws_path_present"], true);
+        assert!(reachable.get("ws_path").is_none());
+        assert!(!reachable_json.contains(secret_uuid));
+
+        // Unreachable port case
+        drop(listener);
+        let unreachable =
+            inspect_default_remote_debugging(Some(&dir), Duration::from_millis(300)).await;
+        let unreachable_json = serde_json::to_string(&unreachable).unwrap();
+        assert_eq!(unreachable["enabled"], false);
+        assert_eq!(unreachable["reachable"], false);
+        assert_eq!(unreachable["port"], live_port);
+        assert_eq!(unreachable["ws_path_present"], true);
+        assert!(unreachable.get("ws_path").is_none());
+        assert!(!unreachable_json.contains(secret_uuid));
+
+        // Also assert run_doctor_with never emits ws_path (or real UUID token if present locally)
+        let full = run_doctor_with(&dir, None, Duration::from_millis(300)).await;
+        let full_json = serde_json::to_string(&full).unwrap();
+        assert!(full.pointer("/default_remote_debugging/ws_path").is_none());
+        if let Ok(active) = crate::launcher::read_default_chrome_active_port() {
+            let token = active.ws_path.rsplit('/').next().unwrap_or(&active.ws_path);
+            if !token.is_empty() {
+                assert!(
+                    !full_json.contains(token),
+                    "run_doctor_with leaked DevToolsActivePort token"
+                );
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
