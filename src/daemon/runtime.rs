@@ -221,16 +221,27 @@ impl SessionRuntime {
             }
         }
 
-        let is_shutdown_cmd = matches!(
+        let skip_sync = matches!(
             req.command,
             DaemonCommand::Close { .. } | DaemonCommand::Shutdown { .. }
         );
-        if !is_shutdown_cmd {
+        let allow_sync_failure = matches!(
+            req.command,
+            DaemonCommand::TabList
+                | DaemonCommand::TabNew { .. }
+                | DaemonCommand::TabUse { .. }
+                | DaemonCommand::TabClose { .. }
+                | DaemonCommand::Status
+        );
+        if !skip_sync {
             if let Err(err) = self.sync_events().await {
-                return (
-                    IpcResponse::err(req_id, err, self.response_meta(start)),
-                    None,
-                );
+                if !allow_sync_failure {
+                    let mapped = self.map_main_session_err(err);
+                    return (
+                        IpcResponse::err(req_id, mapped, self.response_meta(start)),
+                        None,
+                    );
+                }
             }
         }
 
@@ -361,7 +372,9 @@ impl SessionRuntime {
         }
 
         if !self.frame_tree.is_target_gone() {
-            drain_and_init_child_sessions(&self.cdp, &mut self.frame_tree).await?;
+            if let Err(err) = drain_and_init_child_sessions(&self.cdp, &mut self.frame_tree).await {
+                return Err(self.map_main_session_err(err));
+            }
         }
 
         if owned_changed {
@@ -447,7 +460,7 @@ impl SessionRuntime {
     }
 
     fn map_main_session_err(&mut self, err: AppError) -> AppError {
-        if is_session_gone_error(&err) {
+        if err.code == ErrorCode::CdpError && is_session_gone_error(&err) {
             let synthetic = CdpEvent {
                 method: "Target.targetDestroyed".to_string(),
                 session_id: None,
@@ -460,6 +473,39 @@ impl SessionRuntime {
             return self.tab_gone_error();
         }
         err
+    }
+
+    fn drain_queued_events_nonblocking(&mut self) {
+        let mut owned_changed = false;
+        while let Ok(event) = self.event_rx.try_recv() {
+            if self.apply_cdp_event(&event) {
+                owned_changed = true;
+            }
+        }
+        if owned_changed {
+            let _ = self.persist_meta();
+        }
+    }
+
+    fn map_action_err(&mut self, err: AppError) -> AppError {
+        if err.code == ErrorCode::CdpError && is_session_gone_error(&err) {
+            return self.map_main_session_err(err);
+        }
+        if err.code == ErrorCode::StaleRef {
+            self.drain_queued_events_nonblocking();
+            if self.frame_tree.is_target_gone() {
+                return self.tab_gone_error();
+            }
+        }
+        err
+    }
+
+    fn map_ref_cdp_err(&mut self, ref_session_id: &str, err: AppError, context: &str) -> AppError {
+        if ref_session_id == self.frame_tree.page_session_id() && is_session_gone_error(&err) {
+            return self.map_main_session_err(err);
+        }
+        AppError::new(ErrorCode::StaleRef, format!("{context}: {}", err.message))
+            .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
     }
 
     fn response_meta(&self, start: Instant) -> ResponseMeta {
@@ -821,21 +867,22 @@ impl SessionRuntime {
                 let entry = self.lookup_live_ref(ref_id)?;
                 let transform =
                     resolve_frame_transform(&self.cdp, &self.frame_tree, &entry.key.session_id)
-                        .await?;
-                let box_res = self
+                        .await
+                        .map_err(|err| self.map_action_err(err))?;
+                let box_res = match self
                     .cdp
                     .dom_get_box_model(&entry.key.session_id, entry.key.backend_dom_node_id)
                     .await
-                    .map_err(|err| {
-                        AppError::new(
-                            ErrorCode::StaleRef,
-                            format!(
-                                "DOM.getBoxModel failed for {}: {}",
-                                entry.ref_id, err.message
-                            ),
-                        )
-                        .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
-                    })?;
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        return Err(self.map_ref_cdp_err(
+                            &entry.key.session_id,
+                            err,
+                            &format!("DOM.getBoxModel failed for {}", entry.ref_id),
+                        ));
+                    }
+                };
                 let local_rect = crate::snapshot::tree::extract_quad_rect(&box_res, true)
                     .ok_or_else(|| {
                         AppError::new(
@@ -893,20 +940,29 @@ impl SessionRuntime {
         Ok(entry)
     }
 
-    async fn get_ref_text(&self, entry: &RefEntry) -> Result<String, AppError> {
-        if let Ok(ax_raw) = self
+    async fn get_ref_text(&mut self, entry: &RefEntry) -> Result<String, AppError> {
+        match self
             .cdp
             .ax_get_full_tree(&entry.key.session_id, None, None)
             .await
         {
-            if let Some(text) = find_ax_text(&ax_raw, entry.key.backend_dom_node_id) {
-                if !text.is_empty() {
-                    return Ok(text);
+            Ok(ax_raw) => {
+                if let Some(text) = find_ax_text(&ax_raw, entry.key.backend_dom_node_id) {
+                    if !text.is_empty() {
+                        return Ok(text);
+                    }
                 }
             }
+            Err(err)
+                if entry.key.session_id == self.frame_tree.page_session_id()
+                    && is_session_gone_error(&err) =>
+            {
+                return Err(self.map_main_session_err(err));
+            }
+            Err(_) => {}
         }
 
-        if let Ok(desc) = self
+        match self
             .cdp
             .send(
                 Some(&entry.key.session_id),
@@ -919,28 +975,46 @@ impl SessionRuntime {
             )
             .await
         {
-            if let Some(node) = desc.get("node") {
-                let mut out = String::new();
-                collect_dom_text(node, &mut out);
-                let trimmed = out.trim().to_string();
-                if !trimmed.is_empty() {
-                    return Ok(trimmed);
+            Ok(desc) => {
+                if let Some(node) = desc.get("node") {
+                    let mut out = String::new();
+                    collect_dom_text(node, &mut out);
+                    let trimmed = out.trim().to_string();
+                    if !trimmed.is_empty() {
+                        return Ok(trimmed);
+                    }
                 }
             }
+            Err(err)
+                if entry.key.session_id == self.frame_tree.page_session_id()
+                    && is_session_gone_error(&err) =>
+            {
+                return Err(self.map_main_session_err(err));
+            }
+            Err(_) => {}
         }
 
         Ok(entry.name.clone())
     }
 
-    async fn get_ref_value(&self, entry: &RefEntry) -> Result<String, AppError> {
-        if let Ok(ax_raw) = self
+    async fn get_ref_value(&mut self, entry: &RefEntry) -> Result<String, AppError> {
+        match self
             .cdp
             .ax_get_full_tree(&entry.key.session_id, None, None)
             .await
         {
-            if let Some(val) = find_ax_value(&ax_raw, entry.key.backend_dom_node_id) {
-                return Ok(val);
+            Ok(ax_raw) => {
+                if let Some(val) = find_ax_value(&ax_raw, entry.key.backend_dom_node_id) {
+                    return Ok(val);
+                }
             }
+            Err(err)
+                if entry.key.session_id == self.frame_tree.page_session_id()
+                    && is_session_gone_error(&err) =>
+            {
+                return Err(self.map_main_session_err(err));
+            }
+            Err(_) => {}
         }
 
         if let Some(val) = self.get_ref_attr(entry, "value").await? {
@@ -951,36 +1025,45 @@ impl SessionRuntime {
     }
 
     async fn get_ref_attr(
-        &self,
+        &mut self,
         entry: &RefEntry,
         attr_name: &str,
     ) -> Result<Option<String>, AppError> {
-        let desc = self
+        let desc = match self
             .cdp
             .dom_describe_node(&entry.key.session_id, entry.key.backend_dom_node_id)
             .await
-            .map_err(|err| {
-                AppError::new(
-                    ErrorCode::StaleRef,
-                    format!(
-                        "DOM.describeNode failed for {}: {}",
-                        entry.ref_id, err.message
-                    ),
-                )
-                .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
-            })?;
+        {
+            Ok(v) => v,
+            Err(err) => {
+                return Err(self.map_ref_cdp_err(
+                    &entry.key.session_id,
+                    err,
+                    &format!("DOM.describeNode failed for {}", entry.ref_id),
+                ));
+            }
+        };
         let Some(node) = desc.get("node") else {
             return Ok(None);
         };
 
         if let Some(node_id) = node.get("nodeId").and_then(Value::as_i64) {
             if node_id > 0 {
-                if let Ok(attrs) = self
+                match self
                     .cdp
                     .dom_get_attributes(&entry.key.session_id, node_id)
                     .await
                 {
-                    return Ok(find_attr_pair(&attrs, attr_name).map(ToString::to_string));
+                    Ok(attrs) => {
+                        return Ok(find_attr_pair(&attrs, attr_name).map(ToString::to_string));
+                    }
+                    Err(err)
+                        if entry.key.session_id == self.frame_tree.page_session_id()
+                            && is_session_gone_error(&err) =>
+                    {
+                        return Err(self.map_main_session_err(err));
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -1095,7 +1178,7 @@ impl SessionRuntime {
     async fn cmd_click(&mut self, ref_id: &str) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
-        let target = resolve_and_guard_target(
+        let target = match resolve_and_guard_target(
             &self.cdp,
             &self.frame_tree,
             &self.snapshot_store,
@@ -1103,15 +1186,23 @@ impl SessionRuntime {
             &driver,
             ref_id,
         )
-        .await?;
-        self.human
+        .await
+        {
+            Ok(t) => t,
+            Err(err) => return Err(self.map_action_err(err)),
+        };
+        if let Err(err) = self
+            .human
             .click_point(
                 &driver,
                 target.target_point,
                 target.box_rect,
                 target.nearby_scan_hint,
             )
-            .await?;
+            .await
+        {
+            return Err(self.map_main_session_err(err));
+        }
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -1122,7 +1213,7 @@ impl SessionRuntime {
     async fn cmd_dblclick(&mut self, ref_id: &str) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
-        let target = resolve_and_guard_target(
+        let target = match resolve_and_guard_target(
             &self.cdp,
             &self.frame_tree,
             &self.snapshot_store,
@@ -1130,10 +1221,18 @@ impl SessionRuntime {
             &driver,
             ref_id,
         )
-        .await?;
-        self.human
+        .await
+        {
+            Ok(t) => t,
+            Err(err) => return Err(self.map_action_err(err)),
+        };
+        if let Err(err) = self
+            .human
             .dblclick_point(&driver, target.target_point, target.box_rect)
-            .await?;
+            .await
+        {
+            return Err(self.map_main_session_err(err));
+        }
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -1144,7 +1243,7 @@ impl SessionRuntime {
     async fn cmd_hover(&mut self, ref_id: &str) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
-        let target = resolve_and_guard_target(
+        let target = match resolve_and_guard_target(
             &self.cdp,
             &self.frame_tree,
             &self.snapshot_store,
@@ -1152,10 +1251,18 @@ impl SessionRuntime {
             &driver,
             ref_id,
         )
-        .await?;
-        self.human
+        .await
+        {
+            Ok(t) => t,
+            Err(err) => return Err(self.map_action_err(err)),
+        };
+        if let Err(err) = self
+            .human
             .hover_point(&driver, target.target_point, target.box_rect)
-            .await?;
+            .await
+        {
+            return Err(self.map_main_session_err(err));
+        }
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -1166,7 +1273,7 @@ impl SessionRuntime {
     async fn cmd_fill(&mut self, ref_id: &str, text: &str) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
-        let target = resolve_and_guard_target(
+        let target = match resolve_and_guard_target(
             &self.cdp,
             &self.frame_tree,
             &self.snapshot_store,
@@ -1174,19 +1281,33 @@ impl SessionRuntime {
             &driver,
             ref_id,
         )
-        .await?;
-        self.human
+        .await
+        {
+            Ok(t) => t,
+            Err(err) => return Err(self.map_action_err(err)),
+        };
+        if let Err(err) = self
+            .human
             .click_point(
                 &driver,
                 target.target_point,
                 target.box_rect,
                 target.nearby_scan_hint,
             )
-            .await?;
-        self.human.select_all_and_clear(&driver).await?;
-        self.human
+            .await
+        {
+            return Err(self.map_main_session_err(err));
+        }
+        if let Err(err) = self.human.select_all_and_clear(&driver).await {
+            return Err(self.map_main_session_err(err));
+        }
+        if let Err(err) = self
+            .human
             .type_text(&driver, text, target.suppress_typos)
-            .await?;
+            .await
+        {
+            return Err(self.map_main_session_err(err));
+        }
         Ok(json!({
             "ref_id": ref_id,
             "length": text.chars().count(),
@@ -1197,7 +1318,7 @@ impl SessionRuntime {
     async fn cmd_type(&mut self, ref_id: &str, text: &str) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
-        let target = resolve_and_guard_target(
+        let target = match resolve_and_guard_target(
             &self.cdp,
             &self.frame_tree,
             &self.snapshot_store,
@@ -1205,18 +1326,30 @@ impl SessionRuntime {
             &driver,
             ref_id,
         )
-        .await?;
-        self.human
+        .await
+        {
+            Ok(t) => t,
+            Err(err) => return Err(self.map_action_err(err)),
+        };
+        if let Err(err) = self
+            .human
             .click_point(
                 &driver,
                 target.target_point,
                 target.box_rect,
                 target.nearby_scan_hint,
             )
-            .await?;
-        self.human
+            .await
+        {
+            return Err(self.map_main_session_err(err));
+        }
+        if let Err(err) = self
+            .human
             .type_text(&driver, text, target.suppress_typos)
-            .await?;
+            .await
+        {
+            return Err(self.map_main_session_err(err));
+        }
         Ok(json!({
             "ref_id": ref_id,
             "length": text.chars().count(),
@@ -1227,7 +1360,9 @@ impl SessionRuntime {
     async fn cmd_press(&mut self, key: &str) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
-        self.human.press_key(&driver, key).await?;
+        if let Err(err) = self.human.press_key(&driver, key).await {
+            return Err(self.map_main_session_err(err));
+        }
         Ok(json!({ "key": key }))
     }
 
@@ -1246,9 +1381,15 @@ impl SessionRuntime {
         }
 
         let main_sid = self.frame_tree.page_session_id().to_string();
-        if let Ok(metrics) = self.cdp.page_get_layout_metrics(&main_sid).await {
-            let ((vw, vh), _dpr) = parse_layout_metrics(&metrics);
-            self.human.ensure_cursor_initialized(vw, vh);
+        match self.cdp.page_get_layout_metrics(&main_sid).await {
+            Ok(metrics) => {
+                let ((vw, vh), _dpr) = parse_layout_metrics(&metrics);
+                self.human.ensure_cursor_initialized(vw, vh);
+            }
+            Err(err) if is_session_gone_error(&err) => {
+                return Err(self.map_main_session_err(err));
+            }
+            Err(_) => {}
         }
 
         let (dx, dy) = match direction {
@@ -1259,7 +1400,9 @@ impl SessionRuntime {
         };
 
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
-        self.human.scroll_pulsed(&driver, dx, dy).await?;
+        if let Err(err) = self.human.scroll_pulsed(&driver, dx, dy).await {
+            return Err(self.map_main_session_err(err));
+        }
 
         Ok(json!({
             "direction": direction,
@@ -1373,6 +1516,31 @@ impl SessionRuntime {
         Ok(json!({ "tabs": tabs }))
     }
 
+    async fn switch_frame_tree(
+        &mut self,
+        target_id: &str,
+        last_url: Option<String>,
+    ) -> Result<(), AppError> {
+        let new_tree = attach_and_init_page(&self.cdp, target_id).await?;
+        if !self.frame_tree.is_target_gone() && self.frame_tree.target_id() != target_id {
+            let old_sid = self.frame_tree.page_session_id().to_string();
+            let _ = self
+                .cdp
+                .send(
+                    None,
+                    "Target.detachFromTarget",
+                    json!({ "sessionId": old_sid }),
+                )
+                .await;
+        }
+        self.frame_tree = new_tree;
+        self.snapshot_store.reset_on_navigation();
+        self.snapshot_store.set_last_nav_generation(0);
+        self.last_url = last_url;
+        let _ = self.persist_meta();
+        Ok(())
+    }
+
     async fn cmd_tab_new(&mut self, url: Option<&str>) -> Result<Value, AppError> {
         let new_window = !self.is_owned_chrome;
         let target_id = self.cdp.create_target("about:blank", new_window).await?;
@@ -1380,12 +1548,8 @@ impl SessionRuntime {
             self.owned_targets.push(target_id.clone());
         }
 
-        let new_tree = attach_and_init_page(&self.cdp, &target_id).await?;
-        self.frame_tree = new_tree;
-        self.snapshot_store.reset_on_navigation();
-        self.snapshot_store.set_last_nav_generation(0);
-        self.last_url = Some("about:blank".to_string());
-        let _ = self.persist_meta();
+        self.switch_frame_tree(&target_id, Some("about:blank".to_string()))
+            .await?;
 
         if let Some(dest) = url.filter(|u| !u.is_empty() && *u != "about:blank") {
             let nav_data = self.cmd_open(dest).await?;
@@ -1428,24 +1592,8 @@ impl SessionRuntime {
             }));
         }
 
-        if !self.frame_tree.is_target_gone() {
-            let old_sid = self.frame_tree.page_session_id().to_string();
-            let _ = self
-                .cdp
-                .send(
-                    None,
-                    "Target.detachFromTarget",
-                    json!({ "sessionId": old_sid }),
-                )
-                .await;
-        }
-
-        let new_tree = attach_and_init_page(&self.cdp, &chosen.target_id).await?;
-        self.frame_tree = new_tree;
-        self.snapshot_store.reset_on_navigation();
-        self.snapshot_store.set_last_nav_generation(0);
-        self.last_url = Some(chosen.url.clone());
-        let _ = self.persist_meta();
+        self.switch_frame_tree(&chosen.target_id, Some(chosen.url.clone()))
+            .await?;
 
         Ok(json!({
             "target_id": chosen.target_id,

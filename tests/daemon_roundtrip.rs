@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 
 use manual_browser::config::{ConnectionMode, PacePreset, SessionId};
+use manual_browser::daemon::ipc::meta_path;
 use manual_browser::daemon::{
     DaemonCommand, DaemonStartOpts, GetKind, IpcRequest, run_daemon, send_once,
     send_or_spawn_with_spawner,
@@ -86,6 +87,7 @@ struct MockState {
     oopif_attached: bool,
     include_extra_button: bool,
     last_mouse_down: Option<(f64, f64)>,
+    dead_sessions: HashSet<String>,
 }
 
 impl MockState {
@@ -112,6 +114,7 @@ impl MockState {
             oopif_attached: false,
             include_extra_button: false,
             last_mouse_down: None,
+            dead_sessions: HashSet::new(),
         }
     }
 }
@@ -164,8 +167,11 @@ impl MockCdpServer {
                                 let method = req.get("method").and_then(Value::as_str).unwrap_or("").to_string();
                                 let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
-                                let (result, extra_events) = handle_cdp_call(&conn_state, session_id.clone(), &method, &params);
-                                let resp = json!({ "id": id, "result": result });
+                                let (resp_payload, extra_events) = handle_cdp_call(&conn_state, session_id.clone(), &method, &params);
+                                let resp = match resp_payload {
+                                    Ok(result) => json!({ "id": id, "result": result }),
+                                    Err(err) => json!({ "id": id, "error": err }),
+                                };
                                 if sink.send(Message::Text(resp.to_string().into())).await.is_err() {
                                     break;
                                 }
@@ -221,11 +227,23 @@ fn handle_cdp_call(
     session_id: Option<String>,
     method: &str,
     params: &Value,
-) -> (Value, Vec<Value>) {
+) -> (Result<Value, Value>, Vec<Value>) {
     let mut st = state.lock().unwrap();
     st.methods
         .push((session_id.clone(), method.to_string(), params.clone()));
     let mut events = Vec::new();
+
+    if let Some(ref sid) = session_id {
+        if st.dead_sessions.contains(sid) {
+            return (
+                Err(json!({
+                    "code": -32001,
+                    "message": format!("Session with given id not found: {sid}"),
+                })),
+                events,
+            );
+        }
+    }
 
     let result = match method {
         "Target.getTargets" => {
@@ -591,7 +609,7 @@ fn handle_cdp_call(
         _ => json!({}),
     };
 
-    (result, events)
+    (Ok(result), events)
 }
 
 fn default_start_opts(session: SessionId, ws_url: &str, pace: PacePreset) -> DaemonStartOpts {
@@ -1091,4 +1109,269 @@ async fn test_concurrent_cold_start_single_daemon_lock() {
     for h in spawned_handles {
         h.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn test_busy_live_daemon_does_not_respawn_or_clobber_meta() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("busy", true);
+    let mock = MockCdpServer::start().await;
+    let session = SessionId::parse("busydaemon").unwrap();
+    let opts = default_start_opts(session.clone(), &mock.ws_url, PacePreset::Natural);
+
+    let daemon_handle = tokio::spawn(run_daemon(opts.clone()));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    let meta_before = std::fs::read_to_string(meta_path(&env.home_dir, &session)).unwrap();
+
+    // Occupy the live daemon's runtime mutex for >2s (longer than old double-check timeout).
+    let slow_home = env.home_dir.clone();
+    let slow_session = session.clone();
+    let slow_task = tokio::spawn(async move {
+        send_once(
+            &slow_home,
+            &slow_session,
+            &IpcRequest::new(DaemonCommand::Wait {
+                ms: Some(2_300),
+                text: None,
+                timeout_ms: None,
+            }),
+            Duration::from_secs(6),
+        )
+        .await
+        .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let spawn_ref = Arc::clone(&spawn_count);
+    let second_res = send_or_spawn_with_spawner(
+        &session,
+        &opts,
+        IpcRequest::new(DaemonCommand::Status),
+        Duration::from_millis(300),
+        move |_opts| {
+            spawn_ref.fetch_add(1, Ordering::SeqCst);
+            async { Ok(()) }
+        },
+    )
+    .await;
+    assert!(
+        second_res.is_err(),
+        "second request against busy daemon must time out instead of spawning"
+    );
+    assert_eq!(
+        spawn_count.load(Ordering::SeqCst),
+        0,
+        "busy live daemon must never trigger duplicate spawn"
+    );
+
+    // Calling run_daemon directly against the busy live daemon must fail before touching Chrome/meta.
+    let dup_err = run_daemon(opts.clone()).await.unwrap_err();
+    assert_eq!(dup_err.code, ErrorCode::DaemonError);
+
+    let meta_after = std::fs::read_to_string(meta_path(&env.home_dir, &session)).unwrap();
+    assert_eq!(
+        meta_before, meta_after,
+        "daemon.meta.json must not be clobbered or deleted by duplicate contender"
+    );
+    let create_count = mock
+        .recorded_methods()
+        .iter()
+        .filter(|(_, m, _)| m == "Target.createTarget")
+        .count();
+    assert_eq!(
+        create_count, 1,
+        "duplicate daemon must not create an extra Chrome window"
+    );
+
+    let slow_resp = slow_task.await.unwrap();
+    assert!(slow_resp.ok, "slow command failed: {:?}", slow_resp.error);
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn test_detached_main_session_maps_to_tab_gone_and_recovery_works() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("gone", true);
+    let mock = MockCdpServer::start().await;
+    let session = SessionId::parse("gonerecover").unwrap();
+    let opts = default_start_opts(session.clone(), &mock.ws_url, PacePreset::Natural);
+
+    let daemon_handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    let send = |cmd: DaemonCommand| {
+        let home = env.home_dir.clone();
+        let session = session.clone();
+        async move {
+            send_once(
+                &home,
+                &session,
+                &IpcRequest::new(cmd),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    assert!(
+        send(DaemonCommand::Open {
+            url: "https://example.com".to_string(),
+        })
+        .await
+        .ok
+    );
+    let snap = send(DaemonCommand::Snapshot {
+        interactive_only: true,
+        delta: false,
+        max_depth: None,
+    })
+    .await;
+    assert!(snap.ok);
+    let email_ref = snap.data.unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find(|l| l.contains("Email"))
+        .and_then(|l| l.rfind("[@e").map(|i| l[i + 1..l.len() - 1].to_string()))
+        .unwrap();
+
+    // Mark main session dead WITHOUT emitting Target.targetDestroyed.
+    mock.state
+        .lock()
+        .unwrap()
+        .dead_sessions
+        .insert("sess-owned-1".to_string());
+
+    let box_resp = send(DaemonCommand::Get {
+        kind: GetKind::Box,
+        ref_id: Some(email_ref),
+        attr: None,
+    })
+    .await;
+    assert!(!box_resp.ok);
+    assert_eq!(box_resp.error.unwrap().code, ErrorCode::TabGone);
+
+    // Recovery/status commands must still succeed.
+    assert!(send(DaemonCommand::TabList).await.ok);
+    assert!(send(DaemonCommand::Status).await.ok);
+    let tab2 = send(DaemonCommand::TabNew {
+        url: Some("https://example.com/2".to_string()),
+    })
+    .await;
+    assert!(tab2.ok, "tab new failed: {:?}", tab2.error);
+    let snap2 = send(DaemonCommand::Snapshot {
+        interactive_only: true,
+        delta: false,
+        max_depth: None,
+    })
+    .await;
+    assert!(snap2.ok);
+    let email_ref2 = snap2.data.unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find(|l| l.contains("Email"))
+        .and_then(|l| l.rfind("[@e").map(|i| l[i + 1..l.len() - 1].to_string()))
+        .unwrap();
+
+    mock.state
+        .lock()
+        .unwrap()
+        .dead_sessions
+        .insert("sess-owned-2".to_string());
+    let attr_resp = send(DaemonCommand::Get {
+        kind: GetKind::Attr,
+        ref_id: Some(email_ref2),
+        attr: Some("data-testid".to_string()),
+    })
+    .await;
+    assert!(!attr_resp.ok);
+    assert_eq!(attr_resp.error.unwrap().code, ErrorCode::TabGone);
+
+    let tab3 = send(DaemonCommand::TabNew { url: None }).await;
+    assert!(tab3.ok);
+    mock.state
+        .lock()
+        .unwrap()
+        .dead_sessions
+        .insert("sess-owned-3".to_string());
+    let press_resp = send(DaemonCommand::Press {
+        key: "Enter".to_string(),
+    })
+    .await;
+    assert!(!press_resp.ok);
+    assert_eq!(press_resp.error.unwrap().code, ErrorCode::TabGone);
+
+    let close_resp = send(DaemonCommand::Close { keep_tab: false }).await;
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn test_tab_new_detaches_previous_page_session() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("detach", true);
+    let mock = MockCdpServer::start().await;
+    let session = SessionId::parse("tabdetach").unwrap();
+    let opts = default_start_opts(session.clone(), &mock.ws_url, PacePreset::Natural);
+
+    let daemon_handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    let new_tab = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::TabNew { url: None }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(new_tab.ok, "tab new failed: {:?}", new_tab.error);
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+
+    let detached = mock.recorded_methods().into_iter().any(|(_, m, params)| {
+        m == "Target.detachFromTarget" && params.get("sessionId") == Some(&json!("sess-owned-1"))
+    });
+    assert!(
+        detached,
+        "cmd_tab_new must emit Target.detachFromTarget for previous live page session"
+    );
 }

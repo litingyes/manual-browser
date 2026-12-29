@@ -6,8 +6,8 @@ use tokio::sync::{Mutex, watch};
 
 use crate::config::resolve_home_dir;
 use crate::daemon::ipc::{
-    IpcListener, constant_time_eq, now_unix_ms, read_ipc_line, remove_startup_error,
-    split_ipc_stream, write_ipc_line, write_startup_error,
+    IpcListener, constant_time_eq, is_already_running_error, now_unix_ms, read_ipc_line,
+    remove_startup_error, split_ipc_stream, write_ipc_line, write_startup_error,
 };
 use crate::daemon::protocol::{DaemonStartOpts, IpcRequest, IpcResponse, ResponseMeta};
 use crate::daemon::runtime::{SessionRuntime, ShutdownAction};
@@ -16,22 +16,26 @@ use crate::error::{AppError, ErrorCode};
 /// Runs the persistent session daemon until `close`, `shutdown`, signal, or idle timeout.
 pub async fn run_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
     let home = resolve_home_dir();
+
+    // Bind IPC before launching Chrome or mutating daemon.meta.json so a duplicate daemon
+    // exits cleanly without clobbering a live session or leaking an extra Chrome window.
+    let listener = match IpcListener::bind(&home, &opts.session).await {
+        Ok(l) => l,
+        Err(err) => {
+            if !is_already_running_error(&err) {
+                write_startup_error(&home, &opts.session, &err);
+            }
+            return Err(err);
+        }
+    };
+
     remove_startup_error(&home, &opts.session);
 
     let runtime = match SessionRuntime::start_in_home(home.clone(), &opts).await {
         Ok(rt) => rt,
         Err(err) => {
             write_startup_error(&home, &opts.session, &err);
-            return Err(err);
-        }
-    };
-
-    let listener = match IpcListener::bind(&home, &opts.session).await {
-        Ok(l) => l,
-        Err(err) => {
-            write_startup_error(&home, &opts.session, &err);
-            let mut rt = runtime;
-            rt.shutdown_on_idle().await;
+            drop(listener);
             return Err(err);
         }
     };

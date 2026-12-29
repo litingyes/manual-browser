@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use crate::config::{ConnectionMode, SessionId, resolve_home_dir};
 use crate::daemon::ipc::{
-    SessionLock, cleanup_ipc_files, connect_ipc, daemon_log_path, ensure_session_dir, is_pid_alive,
-    read_ipc_line, read_meta, read_startup_error, remove_meta, remove_startup_error,
+    SessionLock, cleanup_ipc_files, connect_ipc, daemon_log_path, ensure_session_dir,
+    is_daemon_absent_error, read_ipc_line, read_meta, read_startup_error, remove_startup_error,
     split_ipc_stream, try_probe_ipc, write_ipc_line,
 };
+#[cfg(unix)]
+use crate::daemon::ipc::{is_pid_alive, remove_meta};
 use crate::daemon::protocol::{DaemonCommand, DaemonStartOpts, IpcRequest, IpcResponse};
 use crate::error::{AppError, ErrorCode};
 
@@ -81,10 +83,12 @@ where
     let version_mismatch =
         read_meta(&home, session).is_some_and(|meta| meta.binary_version != req.client_version);
     if !version_mismatch {
-        if let Ok(resp) = send_once(&home, session, &req, timeout).await {
-            if !is_version_mismatch_response(&resp) {
-                return Ok(resp);
-            }
+        match send_once(&home, session, &req, timeout).await {
+            Ok(resp) if !is_version_mismatch_response(&resp) => return Ok(resp),
+            Ok(_) => {}
+            Err(err) if is_daemon_absent_error(&err) => {}
+            // Never spawn or retry when a live daemon accepted the connection/request.
+            Err(err) => return Err(err),
         }
     }
 
@@ -96,13 +100,15 @@ where
         read_meta(&home, session).is_some_and(|meta| meta.binary_version != req.client_version);
     if still_mismatched && try_probe_ipc(&home, session).await {
         restart_for_version_mismatch(&home, session, &req.client_version).await;
-    } else if let Ok(resp) =
-        send_once(&home, session, &req, Duration::from_secs(2).min(timeout)).await
-    {
-        if is_version_mismatch_response(&resp) {
-            restart_for_version_mismatch(&home, session, &req.client_version).await;
-        } else {
-            return Ok(resp);
+    } else {
+        match send_once(&home, session, &req, timeout).await {
+            Ok(resp) if is_version_mismatch_response(&resp) => {
+                restart_for_version_mismatch(&home, session, &req.client_version).await;
+            }
+            Ok(resp) => return Ok(resp),
+            Err(err) if is_daemon_absent_error(&err) => {}
+            // A live daemon may be busy executing a slow request; never spawn a duplicate.
+            Err(err) => return Err(err),
         }
     }
 
@@ -112,7 +118,16 @@ where
     wait_for_daemon_ready(&home, session, ready_timeout).await?;
     drop(_lock);
 
-    send_once(&home, session, &req, timeout).await
+    match send_once(&home, session, &req, timeout).await {
+        Ok(resp) => Ok(resp),
+        Err(err) => {
+            if let Some(startup_err) = read_startup_error(&home, session) {
+                Err(startup_err)
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 fn is_version_mismatch_response(resp: &IpcResponse) -> bool {
@@ -293,19 +308,28 @@ pub async fn close_all_sessions(home: &Path) -> Result<usize, AppError> {
                     tokio::time::sleep(READY_POLL_INTERVAL).await;
                 }
             }
-            _ => {
-                if let Some(meta) = read_meta(home, &session) {
-                    if !is_pid_alive(meta.pid) {
-                        if let Some(dir) = meta.isolated_dir {
-                            let _ = std::fs::remove_dir_all(dir);
+            Err(err) if is_daemon_absent_error(&err) => {
+                #[cfg(unix)]
+                {
+                    if let Some(meta) = read_meta(home, &session) {
+                        if !is_pid_alive(meta.pid) {
+                            if let Some(dir) = meta.isolated_dir {
+                                let _ = std::fs::remove_dir_all(dir);
+                            }
+                            cleanup_ipc_files(home, &session);
+                            remove_meta(home, &session);
                         }
+                    } else {
                         cleanup_ipc_files(home, &session);
-                        remove_meta(home, &session);
                     }
-                } else {
-                    cleanup_ipc_files(home, &session);
+                }
+                #[cfg(not(unix))]
+                {
+                    // Avoid destructive cleanup on non-Unix without verified PID liveness checks.
+                    let _ = &session;
                 }
             }
+            _ => {}
         }
     }
 

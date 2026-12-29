@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rand::RngCore;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
@@ -16,10 +16,18 @@ use crate::daemon::protocol::{DaemonMeta, EndpointInfo};
 use crate::error::{AppError, ErrorCode};
 
 const MAX_IPC_LINE_BYTES: usize = 16 * 1024 * 1024;
-const STALE_LOCK_FALLBACK_AGE: Duration = Duration::from_secs(10);
-const DEAD_PID_LOCK_GRACE: Duration = Duration::from_millis(500);
+/// Structured error detail reason emitted when no daemon listener exists yet.
+pub const DAEMON_ABSENT_REASON: &str = "daemon_absent";
+/// Structured error detail reason emitted when a daemon listener is already bound.
+pub const DAEMON_ALREADY_RUNNING_REASON: &str = "already_running";
 #[cfg(unix)]
 const MAX_UNIX_SOCKET_PATH_LEN: usize = 103;
+#[cfg(unix)]
+const FLOCK_EX: std::ffi::c_int = 2;
+#[cfg(unix)]
+const FLOCK_NB: std::ffi::c_int = 4;
+#[cfg(unix)]
+const FLOCK_UN: std::ffi::c_int = 8;
 
 static IN_PROCESS_LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
     OnceLock::new();
@@ -27,6 +35,38 @@ static IN_PROCESS_LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()
 #[cfg(unix)]
 unsafe extern "C" {
     fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
+    fn flock(fd: std::ffi::c_int, operation: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+/// Returns true when an IPC error indicates no daemon listener is present on the socket/endpoint.
+pub fn is_daemon_absent_error(err: &AppError) -> bool {
+    err.details
+        .as_ref()
+        .and_then(|d| d.get("reason"))
+        .and_then(serde_json::Value::as_str)
+        == Some(DAEMON_ABSENT_REASON)
+}
+
+/// Returns true when an IPC bind failed because a live daemon is already serving the session.
+pub fn is_already_running_error(err: &AppError) -> bool {
+    err.details
+        .as_ref()
+        .and_then(|d| d.get("reason"))
+        .and_then(serde_json::Value::as_str)
+        == Some(DAEMON_ALREADY_RUNNING_REASON)
+}
+
+fn daemon_absent_err(message: impl Into<String>) -> AppError {
+    AppError::new(ErrorCode::DaemonError, message)
+        .with_details(serde_json::json!({ "reason": DAEMON_ABSENT_REASON }))
+}
+
+fn already_running_err(session: &SessionId) -> AppError {
+    AppError::new(
+        ErrorCode::DaemonError,
+        format!("daemon is already running for session {}", session.as_str()),
+    )
+    .with_details(serde_json::json!({ "reason": DAEMON_ALREADY_RUNNING_REASON }))
 }
 
 /// Returns `sessions/<session>` under `home`.
@@ -291,24 +331,39 @@ pub async fn terminate_pid_gracefully(pid: u32, wait_timeout: Duration) {
 }
 
 struct LockFileGuard {
+    #[cfg(unix)]
+    file: std::fs::File,
+    #[cfg(not(unix))]
     path: PathBuf,
+    #[cfg(not(unix))]
     token: String,
 }
 
 impl Drop for LockFileGuard {
     fn drop(&mut self) {
-        let matches = std::fs::read_to_string(&self.path)
-            .ok()
-            .is_some_and(|content| content.lines().nth(1) == Some(self.token.as_str()));
-        if matches {
-            let _ = std::fs::remove_file(&self.path);
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: `self.file` is an open file descriptor owned by this guard; unlock before close.
+            unsafe {
+                let _ = flock(self.file.as_raw_fd(), FLOCK_UN);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let matches = std::fs::read_to_string(&self.path)
+                .ok()
+                .is_some_and(|content| content.lines().nth(1) == Some(self.token.as_str()));
+            if matches {
+                let _ = std::fs::remove_file(&self.path);
+            }
         }
     }
 }
 
 /// Exclusive in-process and cross-process guard backed by `daemon.lock`.
 pub struct SessionLock {
-    // Declared before `_in_process` so the lockfile is removed before waking same-process waiters.
+    // Declared before `_in_process` so the OS file lock is released before waking same-process waiters.
     _file: LockFileGuard,
     _in_process: OwnedMutexGuard<()>,
 }
@@ -325,6 +380,9 @@ fn in_process_lock(path: &Path) -> Arc<Mutex<()>> {
 
 impl SessionLock {
     /// Acquires `sessions/<session>/daemon.lock`, waiting up to `timeout`.
+    ///
+    /// Uses OS advisory `flock(2)` on Unix (never unlinking the lock inode and never stealing a
+    /// live lock) alongside a process-local `tokio::sync::Mutex`.
     pub async fn acquire(
         home: &Path,
         session: &SessionId,
@@ -348,90 +406,106 @@ impl SessionLock {
                 )
             })?;
 
-        let token = Uuid::new_v4().to_string();
-        loop {
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
 
-            match opts.open(&path) {
-                Ok(mut file) => {
-                    let body = format!("{}\n{}\n", std::process::id(), token);
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|err| {
+                    AppError::new(
+                        ErrorCode::DaemonError,
+                        format!("failed to open daemon lock {}: {err}", path.display()),
+                    )
+                })?;
+
+            loop {
+                // SAFETY: `file` is a valid open descriptor; non-blocking exclusive flock never blocks executor.
+                let rc = unsafe { flock(file.as_raw_fd(), FLOCK_EX | FLOCK_NB) };
+                if rc == 0 {
+                    let _ = file.set_len(0);
+                    let _ = file.seek(SeekFrom::Start(0));
+                    let body = format!("{}\n", std::process::id());
                     let _ = file.write_all(body.as_bytes());
                     let _ = file.sync_all();
                     return Ok(Self {
-                        _file: LockFileGuard { path, token },
+                        _file: LockFileGuard { file },
                         _in_process: in_process,
                     });
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if should_reclaim_stale_lock(&path) {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
-                    let now = tokio::time::Instant::now();
-                    if now >= deadline {
-                        return Err(AppError::new(
-                            ErrorCode::DaemonError,
-                            format!(
-                                "timed out waiting for daemon lock {} after {}ms",
-                                path.display(),
-                                timeout.as_millis()
-                            ),
-                        ));
-                    }
-                    let remaining = deadline.saturating_duration_since(now);
-                    tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
-                }
-                Err(err) => {
+
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::WouldBlock {
                     return Err(AppError::new(
                         ErrorCode::DaemonError,
-                        format!("failed to create daemon lock {}: {err}", path.display()),
+                        format!("failed to flock daemon lock {}: {err}", path.display()),
                     ));
                 }
+
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Err(AppError::new(
+                        ErrorCode::DaemonError,
+                        format!(
+                            "timed out waiting for daemon lock {} after {}ms",
+                            path.display(),
+                            timeout.as_millis()
+                        ),
+                    ));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
             }
         }
-    }
-}
 
-fn should_reclaim_stale_lock(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return true;
-    };
-    let age = metadata
-        .modified()
-        .ok()
-        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
-        .unwrap_or(Duration::ZERO);
-    if age >= STALE_LOCK_FALLBACK_AGE {
-        return true;
-    }
-
-    if age < DEAD_PID_LOCK_GRACE {
-        return false;
-    }
-
-    if let Ok(contents) = std::fs::read_to_string(path) {
-        if let Some(pid_line) = contents.lines().next() {
-            if let Ok(pid) = pid_line.trim().parse::<u32>() {
-                #[cfg(unix)]
-                {
-                    if !is_pid_alive(pid) {
-                        return true;
+        #[cfg(not(unix))]
+        {
+            let token = Uuid::new_v4().to_string();
+            loop {
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                match opts.open(&path) {
+                    Ok(mut file) => {
+                        let body = format!("{}\n{}\n", std::process::id(), token);
+                        let _ = file.write_all(body.as_bytes());
+                        let _ = file.sync_all();
+                        return Ok(Self {
+                            _file: LockFileGuard { path, token },
+                            _in_process: in_process,
+                        });
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let now = tokio::time::Instant::now();
+                        if now >= deadline {
+                            return Err(AppError::new(
+                                ErrorCode::DaemonError,
+                                format!(
+                                    "timed out waiting for daemon lock {} after {}ms",
+                                    path.display(),
+                                    timeout.as_millis()
+                                ),
+                            ));
+                        }
+                        // Never steal a lock after a short timeout; always back off before retrying.
+                        let remaining = deadline.saturating_duration_since(now);
+                        tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
+                    }
+                    Err(err) => {
+                        return Err(AppError::new(
+                            ErrorCode::DaemonError,
+                            format!("failed to create daemon lock {}: {err}", path.display()),
+                        ));
                     }
                 }
-                #[cfg(not(unix))]
-                {
-                    let _ = pid;
-                }
             }
         }
     }
-    false
 }
 
 /// Returns current UNIX epoch time in milliseconds.
@@ -468,14 +542,15 @@ pub async fn write_ipc_line<W: AsyncWriteExt + Unpin, T: Serialize>(
     })
 }
 
-/// Reads one newline-delimited JSON payload from a buffered IPC stream.
+/// Reads one newline-delimited JSON payload from a buffered IPC stream with a hard byte bound.
 ///
 /// Returns `Ok(None)` on clean EOF with zero bytes read.
 pub async fn read_ipc_line<R: AsyncBufReadExt + Unpin, T: DeserializeOwned>(
     reader: &mut R,
 ) -> Result<Option<T>, AppError> {
-    let mut line = String::new();
-    let n = reader.read_line(&mut line).await.map_err(|err| {
+    let mut buf = Vec::new();
+    let mut limited = reader.take((MAX_IPC_LINE_BYTES + 1) as u64);
+    let n = limited.read_until(b'\n', &mut buf).await.map_err(|err| {
         AppError::new(
             ErrorCode::DaemonError,
             format!("failed to read IPC message: {err}"),
@@ -484,12 +559,26 @@ pub async fn read_ipc_line<R: AsyncBufReadExt + Unpin, T: DeserializeOwned>(
     if n == 0 {
         return Ok(None);
     }
-    if line.len() > MAX_IPC_LINE_BYTES {
+    let has_newline = buf.ends_with(b"\n");
+    let trimmed_bytes = if has_newline {
+        &buf[..buf.len() - 1]
+    } else {
+        buf.as_slice()
+    };
+    let trimmed_bytes = trimmed_bytes.strip_suffix(b"\r").unwrap_or(trimmed_bytes);
+    if (!has_newline && buf.len() > MAX_IPC_LINE_BYTES) || trimmed_bytes.len() > MAX_IPC_LINE_BYTES
+    {
         return Err(AppError::new(
             ErrorCode::DaemonError,
             "IPC message exceeded maximum 16 MiB size limit",
         ));
     }
+    let line = std::str::from_utf8(trimmed_bytes).map_err(|err| {
+        AppError::new(
+            ErrorCode::DaemonError,
+            format!("IPC message is not valid UTF-8: {err}"),
+        )
+    })?;
     let parsed = serde_json::from_str::<T>(line.trim_end()).map_err(|err| {
         AppError::new(
             ErrorCode::DaemonError,
@@ -539,10 +628,7 @@ impl IpcListener {
 
             if path.exists() {
                 if tokio::net::UnixStream::connect(&path).await.is_ok() {
-                    return Err(AppError::new(
-                        ErrorCode::DaemonError,
-                        format!("daemon is already running for session {}", session.as_str()),
-                    ));
+                    return Err(already_running_err(session));
                 }
                 let _ = std::fs::remove_file(&path);
             }
@@ -573,6 +659,9 @@ impl IpcListener {
         #[cfg(not(unix))]
         {
             let ep_path = endpoint_file_path(home, session);
+            if ep_path.exists() && try_probe_ipc(home, session).await {
+                return Err(already_running_err(session));
+            }
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
                 .await
                 .map_err(|err| {
@@ -644,10 +733,15 @@ pub async fn connect_ipc(
                 )
             })?
             .map_err(|err| {
-                AppError::new(
-                    ErrorCode::DaemonError,
-                    format!("failed connecting to Unix socket {}: {err}", path.display()),
-                )
+                let msg = format!("failed connecting to Unix socket {}: {err}", path.display());
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) {
+                    daemon_absent_err(msg)
+                } else {
+                    AppError::new(ErrorCode::DaemonError, msg)
+                }
             })?;
         Ok((stream, None))
     }
@@ -656,10 +750,10 @@ pub async fn connect_ipc(
     {
         let ep_path = endpoint_file_path(home, session);
         let info: EndpointInfo = read_json_optional(&ep_path).ok_or_else(|| {
-            AppError::new(
-                ErrorCode::DaemonError,
-                format!("missing or invalid IPC endpoint file {}", ep_path.display()),
-            )
+            daemon_absent_err(format!(
+                "missing or invalid IPC endpoint file {}",
+                ep_path.display()
+            ))
         })?;
         let stream = tokio::time::timeout(
             timeout,
@@ -676,13 +770,18 @@ pub async fn connect_ipc(
             )
         })?
         .map_err(|err| {
-            AppError::new(
-                ErrorCode::DaemonError,
-                format!(
-                    "failed connecting to daemon endpoint {}:{}: {err}",
-                    info.host, info.port
-                ),
-            )
+            let msg = format!(
+                "failed connecting to daemon endpoint {}:{}: {err}",
+                info.host, info.port
+            );
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) {
+                daemon_absent_err(msg)
+            } else {
+                AppError::new(ErrorCode::DaemonError, msg)
+            }
         })?;
         Ok((stream, Some(info.token)))
     }
@@ -745,5 +844,58 @@ mod tests {
         assert_eq!(decoded.host, "127.0.0.1");
         assert_eq!(decoded.port, 49152);
         assert!(constant_time_eq(&decoded.token, &info.token));
+    }
+
+    #[tokio::test]
+    async fn test_read_ipc_line_rejects_oversized_without_newline() {
+        let oversized = vec![b'a'; MAX_IPC_LINE_BYTES + 128];
+        let mut reader = BufReader::new(std::io::Cursor::new(oversized));
+        let err = read_ipc_line::<_, serde_json::Value>(&mut reader)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::DaemonError);
+        assert!(
+            err.message.contains("16 MiB"),
+            "unexpected error: {}",
+            err.message
+        );
+    }
+
+    #[tokio::test]
+    async fn test_session_lock_not_stolen_and_releases_on_drop() {
+        let short_id = &Uuid::new_v4().simple().to_string()[..8];
+        let home = std::env::temp_dir().join(format!("mb-lock-{short_id}"));
+        let session = SessionId::parse("locktest").unwrap();
+
+        let guard = SessionLock::acquire(&home, &session, Duration::from_secs(2))
+            .await
+            .unwrap();
+        let err = SessionLock::acquire(&home, &session, Duration::from_millis(150))
+            .await
+            .err()
+            .expect("second acquire must time out while lock is held");
+        assert_eq!(err.code, ErrorCode::DaemonError);
+
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // Independent open file description must also see OS flock contention.
+            let independent = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(lock_path(&home, &session))
+                .unwrap();
+            // SAFETY: testing non-blocking exclusive flock on valid fd owned by this test.
+            let rc = unsafe { flock(independent.as_raw_fd(), FLOCK_EX | FLOCK_NB) };
+            assert_ne!(rc, 0, "independent fd must observe active OS flock");
+        }
+
+        drop(guard);
+
+        let reacquired = SessionLock::acquire(&home, &session, Duration::from_secs(1))
+            .await
+            .expect("lock must reacquire cleanly immediately after drop");
+        drop(reacquired);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
