@@ -5,6 +5,8 @@
     "docs:dev": "pnpm --filter docs dev",
     "docs:build": "pnpm --filter docs build",
     "docs:preview": "pnpm --filter docs preview",
-    "sync:npm": "node scripts/sync-npm-packages.mjs"
+    "sync:npm": "node scripts/sync-npm-packages.mjs",
+    "check:npm": "node scripts/sync-npm-packages.mjs --check",
+    "test:npm": "node scripts/test-npm-shim.mjs"
   }
 }

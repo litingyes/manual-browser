@@ -1,0 +1,20 @@
+{
+  "name": "@manual-browser/darwin-arm64",
+  "version": "0.1.0",
+  "description": "Prebuilt macOS arm64 binary for manual-browser.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/litingyes/manual-browser.git"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin",
+    "README.md"
+  ]
+}

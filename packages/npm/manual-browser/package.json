@@ -1,0 +1,40 @@
+{
+  "name": "manual-browser",
+  "version": "0.1.0",
+  "description": "Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/litingyes/manual-browser.git"
+  },
+  "homepage": "https://github.com/litingyes/manual-browser#readme",
+  "bugs": {
+    "url": "https://github.com/litingyes/manual-browser/issues"
+  },
+  "keywords": [
+    "browser-automation",
+    "chrome",
+    "cdp",
+    "cli",
+    "ai-agents",
+    "human-paced"
+  ],
+  "bin": {
+    "manual-browser": "bin/manual-browser.mjs",
+    "mb": "bin/manual-browser.mjs"
+  },
+  "files": [
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@manual-browser/darwin-arm64": "0.1.0",
+    "@manual-browser/darwin-x64": "0.1.0",
+    "@manual-browser/linux-x64-gnu": "0.1.0",
+    "@manual-browser/linux-arm64-gnu": "0.1.0",
+    "@manual-browser/win32-x64-msvc": "0.1.0"
+  }
+}
