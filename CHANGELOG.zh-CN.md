@@ -4,6 +4,40 @@
 
 [English](./CHANGELOG.md)
 
+## [v0.1.1] - 2026-12-29
+
+> 真实 Chrome 可靠性补丁版本：集中修复 CDP 发现、跨域 OOPIF 嵌套、命中检测滚动偏移、被遮挡窗口输入恢复、页面导航 settle 与 `screenshot --annotate` 标注精度，并上线交互式中英双语更新日志页面及发布前置校验 Skill。
+
+### 新功能
+
+- **docs：** 新增中文 `CHANGELOG.zh-CN.md`、双语校验脚本以及交互式 VitePress 时间轴更新日志页面（支持搜索、类型与模块筛选、一键复制及可折叠维护变更） ([3eb3840](https://github.com/litingyes/manual-browser/commit/3eb3840c927bbfbc516b487720a51a134fb788bb))
+
+### 问题修复
+
+- **cdp：** 修复 `/json/version` 发现阶段对 HTTP/1.1 keep-alive `Content-Length` 响应的处理 ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **snapshot：** 在 `DOM.getNodeForLocation` 命中检测中计入按会话记录的滚动偏移 ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **snapshot：** 防止同级跨域 OOPIF 错误嵌套进同源 `iframe` 子树 ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **daemon：** 切换标签页和截图时主动激活目标标签页，并为 CDP 命令设置超时上限 ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **daemon：** 通过 `Page.bringToFront` 恢复窗口被遮挡或最小化时的 `mouseMoved` 与 `mouseWheel` 卡顿 ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **daemon：** 加速同文档（`#hash`/SPA）与 bfcache 导航的稳定判定 ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **snapshot：** 为 `screenshot --annotate` 刷新实时盒模型、文档滚动偏移与宽屏页面 DPR ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **snapshot：** 修复同源 `iframe` 无障碍查询、空输入框取值、已移除节点 `stale_ref` 校验及 `wait --text` ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **human：** 在 `type` 输入前先将光标移至末尾，并支持 macOS `Meta` 编辑快捷键 ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **launcher：** 对超长 Unix socket 路径进行哈希缩短以符合 `SUN_LEN` 限制，并消除启动错误竞态 ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **npm：** 在 `test-npm-shim.mjs` 中改为读取 `Cargo.toml` 版本号，移除硬编码的 `0.1.0` ([3eb3840](https://github.com/litingyes/manual-browser/commit/3eb3840c927bbfbc516b487720a51a134fb788bb))
+
+### 文档更新
+
+- 新增中英双语更新日志页面及 6 张双主题 Archify 交互式架构图，并嵌入文档与 `README` ([cd719bd](https://github.com/litingyes/manual-browser/commit/cd719bd63a852ad5f4e63bc1158d1c509c9056f6))
+
+### 维护与 CI
+
+- **skills：** 在 `.agents/skills/` 下内置 `releasing-manual-browser` 发布前置校验 Skill ([fbe6e2d](https://github.com/litingyes/manual-browser/commit/fbe6e2d5208229a9965a61b90dc6c16913dfbc02))
+- **ci：** 强制校验双语更新日志一致性、通过 `--prefer-existing` 保留手工润色的 Release Notes，并在打包校验中排除 `.agents/` ([3eb3840](https://github.com/litingyes/manual-browser/commit/3eb3840c927bbfbc516b487720a51a134fb788bb))
+- **docs：** 配置 GitHub Pages 文档站自动部署工作流 ([461cd9d](https://github.com/litingyes/manual-browser/commit/461cd9d611c41310475153fc6bd87a81f4920431))
+
+**完整变更对比**：https://github.com/litingyes/manual-browser/compare/v0.1.0...v0.1.1
+
 ## [v0.1.0] - 2026-12-29
 
 > `manual-browser` 首个正式版本：提供零 `Runtime` 洁净 CDP 客户端、持久化拟人节奏守护进程、支持跨域 OOPIF 的无障碍树快照、内置 Agent Skill 的 CLI 以及多平台 npm / crates.io 发布体系。

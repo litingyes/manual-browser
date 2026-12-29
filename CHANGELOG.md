@@ -6,6 +6,40 @@ This file is updated automatically by the release workflow when a `v*` tag is pu
 
 [简体中文](./CHANGELOG.zh-CN.md)
 
+## [v0.1.1] - 2026-12-29
+
+> Live Chrome reliability patch fixing CDP discovery, OOPIF nesting, hit-test scroll offsets, occluded input recovery, navigation settle, and `screenshot --annotate`, alongside a redesigned interactive bilingual changelog and release pre-flight workflow.
+
+### Features
+
+- **docs:** add Chinese `CHANGELOG.zh-CN.md`, bilingual verification script, and interactive VitePress timeline changelog UI with search, category/scope filters, copy buttons, and collapsible maintenance sections ([3eb3840](https://github.com/litingyes/manual-browser/commit/3eb3840c927bbfbc516b487720a51a134fb788bb))
+
+### Bug Fixes
+
+- **cdp:** handle HTTP/1.1 keep-alive `Content-Length` responses during `/json/version` discovery ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **snapshot:** add per-session scroll offsets to `DOM.getNodeForLocation` hit-testing ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **snapshot:** prevent sibling cross-origin OOPIFs from nesting inside same-origin iframes ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **daemon:** activate target tabs on tab switches and screenshots, and bound CDP command timeouts ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **daemon:** recover occluded or minimized `mouseMoved` and `mouseWheel` stalls via `Page.bringToFront` ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **daemon:** settle quickly on same-document (`#hash`/SPA) and bfcache navigations ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **snapshot:** refresh live boxes, document scroll offsets, and wide-page DPR for `screenshot --annotate` ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **snapshot:** fix same-origin iframe AX lookups, empty input values, removed-node `stale_ref` checks, and `wait --text` ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **human:** move caret to end before typing in `type` and support macOS `Meta` editing commands ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **launcher:** hash overly long Unix socket paths to stay within `SUN_LEN` and avoid startup error races ([411d5bf](https://github.com/litingyes/manual-browser/commit/411d5bfc4e55c757527b9cedae009dcb448a8867))
+- **npm:** read expected version from `Cargo.toml` in `test-npm-shim.mjs` instead of hardcoding `0.1.0` ([3eb3840](https://github.com/litingyes/manual-browser/commit/3eb3840c927bbfbc516b487720a51a134fb788bb))
+
+### Documentation
+
+- add bilingual changelog pages and 6 dual-theme Archify architecture diagrams across docs and `README` ([cd719bd](https://github.com/litingyes/manual-browser/commit/cd719bd63a852ad5f4e63bc1158d1c509c9056f6))
+
+### Maintenance & CI
+
+- **skills:** add workspace `releasing-manual-browser` pre-flight skill under `.agents/skills/` ([fbe6e2d](https://github.com/litingyes/manual-browser/commit/fbe6e2d5208229a9965a61b90dc6c16913dfbc02))
+- **ci:** enforce bilingual changelog parity, preserve curated notes via `--prefer-existing`, and exclude `.agents/` from crate packaging checks ([3eb3840](https://github.com/litingyes/manual-browser/commit/3eb3840c927bbfbc516b487720a51a134fb788bb))
+- **docs:** configure GitHub Pages deployment workflow ([461cd9d](https://github.com/litingyes/manual-browser/commit/461cd9d611c41310475153fc6bd87a81f4920431))
+
+**Full Changelog**: https://github.com/litingyes/manual-browser/compare/v0.1.0...v0.1.1
+
 ## [v0.1.0] - 2026-12-29
 
 > Initial release of `manual-browser`: clean zero-`Runtime` CDP client, persistent human-paced daemon, OOPIF-aware AX snapshots, CLI with embedded agent skills, and multi-platform npm/crates.io packaging.
