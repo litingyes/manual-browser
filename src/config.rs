@@ -67,17 +67,13 @@ impl ConnectionMode {
         isolated: bool,
         cdp: Option<&str>,
     ) -> Result<Self, AppError> {
-        if let Some(p) = profile
-            && p.trim().is_empty()
-        {
+        if profile.is_some_and(|p| p.trim().is_empty()) {
             return Err(AppError::new(
                 ErrorCode::InvalidArgs,
                 "--profile value cannot be empty",
             ));
         }
-        if let Some(c) = cdp
-            && c.trim().is_empty()
-        {
+        if cdp.is_some_and(|c| c.trim().is_empty()) {
             return Err(AppError::new(
                 ErrorCode::InvalidArgs,
                 "--cdp value cannot be empty",
@@ -166,9 +162,7 @@ pub fn resolve_home_dir() -> PathBuf {
 }
 
 fn resolve_home_dir_from(env_override: Option<OsString>, home_dir: Option<PathBuf>) -> PathBuf {
-    if let Some(custom) = env_override
-        && !custom.is_empty()
-    {
+    if let Some(custom) = env_override.filter(|s| !s.is_empty()) {
         return PathBuf::from(custom);
     }
 
