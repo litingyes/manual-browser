@@ -101,6 +101,10 @@ pub fn fitts_duration_ms(
     (FITTS_A_MS + FITTS_B_MS * (1.0 + d / w).log2()) * fitts_scale * attention_mult
 }
 
+fn is_finite_point(p: (f64, f64)) -> bool {
+    p.0.is_finite() && p.1.is_finite()
+}
+
 /// Generates a Minimum-Jerk (`10t^3 - 15t^4 + 6t^5`) trajectory with perpendicular arc and decaying tremor.
 pub fn generate_minimum_jerk_segment(
     from: (f64, f64),
@@ -110,9 +114,17 @@ pub fn generate_minimum_jerk_segment(
     attention_mult: f64,
     rng: &mut StdRng,
 ) -> Vec<TrajectoryPoint> {
+    if !is_finite_point(from) || !is_finite_point(to) {
+        return Vec::new();
+    }
+
     let dx = to.0 - from.0;
     let dy = to.1 - from.1;
     let dist = dx.hypot(dy);
+
+    if !dist.is_finite() {
+        return Vec::new();
+    }
 
     if dist < 1.0 {
         return vec![
@@ -181,9 +193,27 @@ pub fn plan_move(
     attention_mult: f64,
     rng: &mut StdRng,
 ) -> MovePlan {
+    if !is_finite_point(from) || !is_finite_point(to) {
+        return MovePlan {
+            points: Vec::new(),
+            overshot: false,
+            overshoot_pause: None,
+            correction_points: Vec::new(),
+        };
+    }
+
     let dx = to.0 - from.0;
     let dy = to.1 - from.1;
     let dist = dx.hypot(dy);
+
+    if !dist.is_finite() {
+        return MovePlan {
+            points: Vec::new(),
+            overshot: false,
+            overshoot_pause: None,
+            correction_points: Vec::new(),
+        };
+    }
 
     if dist > OVERSHOOT_MIN_DIST && rng.random_bool(pace.overshoot_prob) {
         let ux = dx / dist;
@@ -489,5 +519,42 @@ mod tests {
             (800.0..=910.0).contains(&net_dy),
             "expected net dy near 900 (allowing optional 30-90px reverse adjustment), got {net_dy}"
         );
+    }
+
+    #[test]
+    fn test_non_finite_coordinates_do_not_panic_or_emit_invalid_points() {
+        let pace = PaceParams::for_preset(PacePreset::Natural);
+        let invalid_pairs = [
+            ((f64::NAN, 0.0), (100.0, 100.0)),
+            ((0.0, 0.0), (f64::NAN, 100.0)),
+            ((0.0, 0.0), (100.0, f64::NAN)),
+            ((f64::INFINITY, 0.0), (100.0, 100.0)),
+            ((0.0, 0.0), (f64::NEG_INFINITY, 100.0)),
+            ((-f64::MAX, 0.0), (f64::MAX, 0.0)),
+        ];
+
+        for (idx, (from, to)) in invalid_pairs.into_iter().enumerate() {
+            let mut seg_rng = StdRng::seed_from_u64(10 + idx as u64);
+            let seg =
+                motor::generate_minimum_jerk_segment(from, to, 80.0, &pace, 1.0, &mut seg_rng);
+            assert!(
+                seg.is_empty(),
+                "expected empty segment for {from:?} -> {to:?}"
+            );
+            assert!(seg.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+
+            let mut plan_rng = StdRng::seed_from_u64(20 + idx as u64);
+            let plan = motor::plan_move(from, to, 80.0, &pace, 1.0, &mut plan_rng);
+            assert!(plan.points.is_empty());
+            assert!(!plan.overshot);
+            assert!(plan.overshoot_pause.is_none());
+            assert!(plan.correction_points.is_empty());
+            assert!(
+                plan.points
+                    .iter()
+                    .chain(plan.correction_points.iter())
+                    .all(|p| p.x.is_finite() && p.y.is_finite())
+            );
+        }
     }
 }
