@@ -1,0 +1,820 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use manual_browser::cdp::{CdpClient, FrameSessionTree};
+use manual_browser::config::PacePreset;
+use manual_browser::error::ErrorCode;
+use manual_browser::human::{CdpInputDriver, HumanEngine};
+use manual_browser::snapshot::{
+    SnapshotOpts, SnapshotStore, capture_snapshot, resolve_and_guard_target,
+};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+use tokio_tungstenite::tungstenite::Message;
+
+#[derive(Debug, Clone)]
+struct RecordedCall {
+    session_id: Option<String>,
+    method: String,
+    params: Value,
+}
+
+struct MockCdpServer {
+    ws_url: String,
+    recorded: Arc<Mutex<Vec<RecordedCall>>>,
+}
+
+impl MockCdpServer {
+    async fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&RecordedCall) -> Result<Value, (i64, String)> + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/browser/mock");
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded);
+        let handler = Arc::new(handler);
+
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+                return;
+            };
+            let (mut sink, mut source) = ws_stream.split();
+
+            while let Some(Ok(msg)) = source.next().await {
+                let Message::Text(text) = msg else {
+                    continue;
+                };
+                let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+                let call = RecordedCall {
+                    session_id: req
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    method: req
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    params: req.get("params").cloned().unwrap_or_else(|| json!({})),
+                };
+                recorded_clone.lock().await.push(call.clone());
+
+                let resp = match handler(&call) {
+                    Ok(result) => json!({ "id": id, "result": result }),
+                    Err((code, message)) => json!({
+                        "id": id,
+                        "error": { "code": code, "message": message }
+                    }),
+                };
+                if sink
+                    .send(Message::Text(resp.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        Self { ws_url, recorded }
+    }
+
+    async fn calls(&self) -> Vec<RecordedCall> {
+        self.recorded.lock().await.clone()
+    }
+}
+
+fn make_tree_with_oopif() -> FrameSessionTree {
+    let mut tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    tree.apply_event(&manual_browser::cdp::CdpEvent {
+        method: "Target.attachedToTarget".to_string(),
+        session_id: Some("sess-main".to_string()),
+        params: json!({
+            "sessionId": "sess-child",
+            "targetInfo": {
+                "targetId": "frame-child",
+                "type": "iframe",
+                "url": "https://checkout.example/embed"
+            }
+        }),
+    });
+    let _ = tree.take_pending_child_sessions();
+    tree
+}
+
+fn layout_metrics_json() -> Value {
+    json!({
+        "cssVisualViewport": {
+            "clientWidth": 1280.0,
+            "clientHeight": 800.0,
+            "pageX": 0.0,
+            "pageY": 0.0,
+            "scale": 1.0
+        },
+        "devicePixelRatio": 2.0
+    })
+}
+
+fn nav_history_json(url: &str, title: &str) -> Value {
+    json!({
+        "currentIndex": 0,
+        "entries": [{
+            "id": 1,
+            "url": url,
+            "title": title
+        }]
+    })
+}
+
+#[tokio::test]
+async fn test_oopif_snapshot_offset_and_clipping() {
+    let server =
+        MockCdpServer::start(
+            |call| match (call.session_id.as_deref(), call.method.as_str()) {
+                (Some("sess-main"), "Page.getNavigationHistory") => {
+                    Ok(nav_history_json("https://shop.example/pay", "Checkout"))
+                }
+                (Some("sess-main"), "Page.getFrameTree") => Ok(json!({
+                    "frameTree": {
+                        "frame": { "id": "frame-main", "url": "https://shop.example/pay" },
+                        "childFrames": []
+                    }
+                })),
+                (Some("sess-main"), "Page.getLayoutMetrics") => Ok(layout_metrics_json()),
+                (Some("sess-main"), "Accessibility.getFullAXTree") => Ok(json!({
+                    "nodes": [
+                        {
+                            "nodeId": "m1",
+                            "role": { "value": "RootWebArea" },
+                            "name": { "value": "Checkout" },
+                            "childIds": ["m2", "m3"]
+                        },
+                        {
+                            "nodeId": "m2",
+                            "role": { "value": "heading" },
+                            "name": { "value": "Order Summary" },
+                            "childIds": []
+                        },
+                        {
+                            "nodeId": "m3",
+                            "role": { "value": "Iframe" },
+                            "name": { "value": "Payment Frame" },
+                            "backendDOMNodeId": 500,
+                            "childIds": []
+                        }
+                    ]
+                })),
+                (Some("sess-main"), "DOM.getFrameOwner") => {
+                    let frame_id = call.params.get("frameId").and_then(Value::as_str);
+                    if frame_id == Some("frame-child") {
+                        Ok(json!({ "backendNodeId": 500 }))
+                    } else {
+                        Err((-32000, "unknown frame".to_string()))
+                    }
+                }
+                (Some("sess-main"), "DOM.getBoxModel") => {
+                    let bid = call.params.get("backendNodeId").and_then(Value::as_i64);
+                    if bid == Some(500) {
+                        Ok(json!({
+                            "model": {
+                                "content": [100.0, 200.0, 400.0, 200.0, 400.0, 500.0, 100.0, 500.0],
+                                "border": [96.0, 196.0, 404.0, 196.0, 404.0, 504.0, 96.0, 504.0]
+                            }
+                        }))
+                    } else {
+                        Err((-32000, "node not found".to_string()))
+                    }
+                }
+                (Some("sess-child"), "Accessibility.getFullAXTree") => Ok(json!({
+                    "nodes": [
+                        {
+                            "nodeId": "c1",
+                            "role": { "value": "RootWebArea" },
+                            "name": { "value": "Embed" },
+                            "childIds": ["c2", "c3"]
+                        },
+                        {
+                            "nodeId": "c2",
+                            "role": { "value": "button" },
+                            "name": { "value": "Pay Now" },
+                            "backendDOMNodeId": 42,
+                            "childIds": []
+                        },
+                        {
+                            "nodeId": "c3",
+                            "role": { "value": "button" },
+                            "name": { "value": "Clipped Off" },
+                            "backendDOMNodeId": 43,
+                            "childIds": []
+                        }
+                    ]
+                })),
+                (Some("sess-child"), "DOM.getBoxModel") => {
+                    let bid = call.params.get("backendNodeId").and_then(Value::as_i64);
+                    match bid {
+                        Some(42) => Ok(json!({
+                            "model": {
+                                "content": [20.0, 30.0, 100.0, 30.0, 100.0, 60.0, 20.0, 60.0]
+                            }
+                        })),
+                        Some(43) => Ok(json!({
+                            "model": {
+                                // Outside iframe 300x300 content area -> clipped out!
+                                "content": [350.0, 350.0, 420.0, 350.0, 420.0, 380.0, 350.0, 380.0]
+                            }
+                        })),
+                        _ => Err((-32000, "node not found".to_string())),
+                    }
+                }
+                _ => Ok(json!({})),
+            },
+        )
+        .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = make_tree_with_oopif();
+    let mut store = SnapshotStore::new();
+
+    let res = capture_snapshot(
+        &cdp,
+        &tree,
+        &mut store,
+        SnapshotOpts {
+            interactive_only: true,
+            delta: false,
+            max_depth: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.url, "https://shop.example/pay");
+    assert_eq!(res.title, "Checkout");
+    assert_eq!(res.viewport, (1280.0, 800.0));
+    assert!((res.dpr - 2.0).abs() < 1e-6);
+
+    // Unified snapshot nests child button beneath [iframe ...].
+    let iframe_pos = res.text.find("[iframe").expect("missing iframe header");
+    let button_pos = res.text.find("Pay Now").expect("missing Pay Now button");
+    assert!(
+        button_pos > iframe_pos,
+        "expected Pay Now nested after [iframe]:\n{}",
+        res.text
+    );
+    let iframe_line = res.text[iframe_pos..].lines().next().unwrap();
+    let iframe_indent = iframe_line.len() - iframe_line.trim_start().len();
+    let button_line = res
+        .text
+        .lines()
+        .find(|line| line.contains("Pay Now"))
+        .unwrap();
+    let button_indent = button_line.len() - button_line.trim_start().len();
+    assert!(
+        button_indent > iframe_indent
+            || res
+                .text
+                .lines()
+                .find(|l| l.contains("[iframe"))
+                .unwrap()
+                .starts_with("- [iframe"),
+        "expected button indented beneath iframe:\n{}",
+        res.text
+    );
+
+    let pay_entry = store
+        .entries()
+        .into_iter()
+        .find(|e| e.name == "Pay Now")
+        .expect("missing Pay Now ref entry");
+    assert_eq!(pay_entry.key.session_id, "sess-child");
+    assert_eq!(pay_entry.key.frame_id, "frame-child");
+    assert_eq!(pay_entry.key.backend_dom_node_id, 42);
+    let vb = pay_entry
+        .viewport_box
+        .expect("Pay Now viewport_box should exist");
+    assert!((vb.x - 120.0).abs() < 1e-6);
+    assert!((vb.y - 230.0).abs() < 1e-6);
+    assert!((vb.width - 80.0).abs() < 1e-6);
+    assert!((vb.height - 30.0).abs() < 1e-6);
+
+    let clipped_entry = store
+        .entries()
+        .into_iter()
+        .find(|e| e.name == "Clipped Off")
+        .expect("missing Clipped Off ref entry");
+    assert!(
+        clipped_entry.viewport_box.is_none(),
+        "button outside iframe bounds should be clipped to None"
+    );
+
+    let calls = server.calls().await;
+    assert!(
+        calls.iter().all(|c| !c.method.starts_with("Runtime.")),
+        "found forbidden Runtime.* call: {calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_guard_stale_ref_on_detached_oopif_or_missing_box() {
+    let server =
+        MockCdpServer::start(
+            |call| match (call.session_id.as_deref(), call.method.as_str()) {
+                (Some("sess-main"), "Page.getNavigationHistory") => {
+                    Ok(nav_history_json("https://shop.example/pay", "Checkout"))
+                }
+                (Some("sess-main"), "Page.getFrameTree") => Ok(json!({
+                    "frameTree": {
+                        "frame": { "id": "frame-main", "url": "https://shop.example/pay" },
+                        "childFrames": []
+                    }
+                })),
+                (Some("sess-main"), "Page.getLayoutMetrics") => Ok(layout_metrics_json()),
+                (Some("sess-main"), "Accessibility.getFullAXTree") => Ok(json!({
+                    "nodes": [
+                        {
+                            "nodeId": "m1",
+                            "role": { "value": "RootWebArea" },
+                            "name": { "value": "Checkout" },
+                            "childIds": ["m2", "m3"]
+                        },
+                        {
+                            "nodeId": "m2",
+                            "role": { "value": "button" },
+                            "name": { "value": "Vanishing" },
+                            "backendDOMNodeId": 99,
+                            "childIds": []
+                        },
+                        {
+                            "nodeId": "m3",
+                            "role": { "value": "Iframe" },
+                            "name": { "value": "Payment" },
+                            "backendDOMNodeId": 500,
+                            "childIds": []
+                        }
+                    ]
+                })),
+                (Some("sess-main"), "DOM.getFrameOwner") => Ok(json!({ "backendNodeId": 500 })),
+                (Some("sess-main"), "DOM.getBoxModel") => {
+                    let bid = call.params.get("backendNodeId").and_then(Value::as_i64);
+                    if bid == Some(500) {
+                        Ok(json!({
+                            "model": {
+                                "content": [100.0, 200.0, 400.0, 200.0, 400.0, 500.0, 100.0, 500.0]
+                            }
+                        }))
+                    } else {
+                        // Missing/empty box model for button 99
+                        Ok(json!({ "model": {} }))
+                    }
+                }
+                (Some("sess-child"), "Accessibility.getFullAXTree") => Ok(json!({
+                    "nodes": [
+                        {
+                            "nodeId": "c1",
+                            "role": { "value": "RootWebArea" },
+                            "name": { "value": "Embed" },
+                            "childIds": ["c2"]
+                        },
+                        {
+                            "nodeId": "c2",
+                            "role": { "value": "button" },
+                            "name": { "value": "ChildBtn" },
+                            "backendDOMNodeId": 42,
+                            "childIds": []
+                        }
+                    ]
+                })),
+                (Some("sess-child"), "DOM.getBoxModel") => Ok(json!({
+                    "model": {
+                        "content": [20.0, 30.0, 100.0, 30.0, 100.0, 60.0, 20.0, 60.0]
+                    }
+                })),
+                _ => Ok(json!({})),
+            },
+        )
+        .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let mut tree = make_tree_with_oopif();
+    let mut store = SnapshotStore::new();
+    capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+
+    let vanishing_ref = store
+        .entries()
+        .into_iter()
+        .find(|e| e.name == "Vanishing")
+        .unwrap()
+        .ref_id
+        .clone();
+    let child_ref = store
+        .entries()
+        .into_iter()
+        .find(|e| e.name == "ChildBtn")
+        .unwrap()
+        .ref_id
+        .clone();
+
+    let mut human = HumanEngine::new(PacePreset::Brisk, 42);
+    let driver = CdpInputDriver::new(cdp.clone(), "sess-main");
+
+    // Case 1: Empty DOM.getBoxModel -> StaleRef.
+    let err = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &vanishing_ref)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::StaleRef);
+
+    // Case 2: Detached child OOPIF -> StaleRef.
+    tree.apply_event(&manual_browser::cdp::CdpEvent {
+        method: "Target.detachedFromTarget".to_string(),
+        session_id: None,
+        params: json!({ "sessionId": "sess-child", "targetId": "frame-child" }),
+    });
+    let err = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &child_ref)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::StaleRef);
+}
+
+#[tokio::test]
+async fn test_guard_two_stage_occlusion_outer_and_inner() {
+    // Subcase A: Outer main session hit-test hits cookie banner div (777) instead of iframe owner (500).
+    let outer_server =
+        MockCdpServer::start(
+            |call| match (call.session_id.as_deref(), call.method.as_str()) {
+                (Some("sess-main"), "Page.getNavigationHistory") => {
+                    Ok(nav_history_json("https://shop.example/pay", "Checkout"))
+                }
+                (Some("sess-main"), "Page.getFrameTree") => Ok(json!({
+                    "frameTree": {
+                        "frame": { "id": "frame-main", "url": "https://shop.example/pay" },
+                        "childFrames": []
+                    }
+                })),
+                (Some("sess-main"), "Page.getLayoutMetrics") => Ok(layout_metrics_json()),
+                (Some("sess-main"), "Accessibility.getFullAXTree") => Ok(json!({
+                    "nodes": [
+                        {
+                            "nodeId": "m1",
+                            "role": { "value": "RootWebArea" },
+                            "name": { "value": "Checkout" },
+                            "childIds": ["m2"]
+                        },
+                        {
+                            "nodeId": "m2",
+                            "role": { "value": "Iframe" },
+                            "name": { "value": "Pay" },
+                            "backendDOMNodeId": 500,
+                            "childIds": []
+                        }
+                    ]
+                })),
+                (Some("sess-main"), "DOM.getFrameOwner") => Ok(json!({ "backendNodeId": 500 })),
+                (Some("sess-main"), "DOM.getBoxModel") => Ok(json!({
+                    "model": { "content": [100.0, 200.0, 400.0, 200.0, 400.0, 500.0, 100.0, 500.0] }
+                })),
+                (Some("sess-main"), "DOM.getNodeForLocation") => {
+                    Ok(json!({ "backendNodeId": 777 }))
+                }
+                (Some("sess-main"), "DOM.describeNode") => {
+                    let bid = call.params.get("backendNodeId").and_then(Value::as_i64);
+                    if bid == Some(777) {
+                        Ok(json!({
+                            "node": {
+                                "nodeId": 77,
+                                "backendNodeId": 777,
+                                "nodeName": "DIV",
+                                "localName": "div",
+                                "attributes": ["id", "cookie-banner", "role", "dialog"]
+                            }
+                        }))
+                    } else {
+                        Ok(json!({
+                            "node": {
+                                "nodeId": 50,
+                                "backendNodeId": 500,
+                                "nodeName": "IFRAME",
+                                "localName": "iframe",
+                                "attributes": []
+                            }
+                        }))
+                    }
+                }
+                (Some("sess-child"), "Accessibility.getFullAXTree") => Ok(json!({
+                    "nodes": [
+                        {
+                            "nodeId": "c1",
+                            "role": { "value": "RootWebArea" },
+                            "name": { "value": "Embed" },
+                            "childIds": ["c2"]
+                        },
+                        {
+                            "nodeId": "c2",
+                            "role": { "value": "button" },
+                            "name": { "value": "Pay Now" },
+                            "backendDOMNodeId": 42,
+                            "childIds": []
+                        }
+                    ]
+                })),
+                (Some("sess-child"), "DOM.getBoxModel") => Ok(json!({
+                    "model": { "content": [20.0, 30.0, 100.0, 30.0, 100.0, 60.0, 20.0, 60.0] }
+                })),
+                _ => Ok(json!({})),
+            },
+        )
+        .await;
+
+    let cdp = CdpClient::connect(&outer_server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = make_tree_with_oopif();
+    let mut store = SnapshotStore::new();
+    capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+    let btn_ref = store.entries()[0].ref_id.clone();
+    let mut human = HumanEngine::new(PacePreset::Brisk, 7);
+    let driver = CdpInputDriver::new(cdp.clone(), "sess-main");
+
+    let err = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &btn_ref)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Occluded);
+    assert!(
+        err.message.contains("cookie-banner") || err.message.contains("div"),
+        "expected obstructing element info in message: {}",
+        err.message
+    );
+
+    // Subcase B: Outer hit-test passes (500), inner child hit-test hits inner overlay (888) instead of button (42).
+    let inner_server =
+        MockCdpServer::start(
+            |call| match (call.session_id.as_deref(), call.method.as_str()) {
+                (Some("sess-main"), "Page.getNavigationHistory") => {
+                    Ok(nav_history_json("https://shop.example/pay", "Checkout"))
+                }
+                (Some("sess-main"), "Page.getFrameTree") => Ok(json!({
+                    "frameTree": {
+                        "frame": { "id": "frame-main", "url": "https://shop.example/pay" },
+                        "childFrames": []
+                    }
+                })),
+                (Some("sess-main"), "Page.getLayoutMetrics") => Ok(layout_metrics_json()),
+                (Some("sess-main"), "Accessibility.getFullAXTree") => Ok(json!({
+                    "nodes": [
+                        {
+                            "nodeId": "m1",
+                            "role": { "value": "RootWebArea" },
+                            "name": { "value": "Checkout" },
+                            "childIds": ["m2"]
+                        },
+                        {
+                            "nodeId": "m2",
+                            "role": { "value": "Iframe" },
+                            "name": { "value": "Pay" },
+                            "backendDOMNodeId": 500,
+                            "childIds": []
+                        }
+                    ]
+                })),
+                (Some("sess-main"), "DOM.getFrameOwner") => Ok(json!({ "backendNodeId": 500 })),
+                (Some("sess-main"), "DOM.getBoxModel") => Ok(json!({
+                    "model": { "content": [100.0, 200.0, 400.0, 200.0, 400.0, 500.0, 100.0, 500.0] }
+                })),
+                (Some("sess-main"), "DOM.getNodeForLocation") => {
+                    Ok(json!({ "backendNodeId": 500 }))
+                }
+                (Some("sess-child"), "Accessibility.getFullAXTree") => Ok(json!({
+                    "nodes": [
+                        {
+                            "nodeId": "c1",
+                            "role": { "value": "RootWebArea" },
+                            "name": { "value": "Embed" },
+                            "childIds": ["c2"]
+                        },
+                        {
+                            "nodeId": "c2",
+                            "role": { "value": "button" },
+                            "name": { "value": "Pay Now" },
+                            "backendDOMNodeId": 42,
+                            "childIds": []
+                        }
+                    ]
+                })),
+                (Some("sess-child"), "DOM.getBoxModel") => Ok(json!({
+                    "model": { "content": [20.0, 30.0, 100.0, 30.0, 100.0, 60.0, 20.0, 60.0] }
+                })),
+                (Some("sess-child"), "DOM.getNodeForLocation") => {
+                    Ok(json!({ "backendNodeId": 888 }))
+                }
+                (Some("sess-child"), "DOM.describeNode") => {
+                    let bid = call.params.get("backendNodeId").and_then(Value::as_i64);
+                    if bid == Some(888) {
+                        Ok(json!({
+                            "node": {
+                                "nodeId": 88,
+                                "backendNodeId": 888,
+                                "nodeName": "DIV",
+                                "localName": "div",
+                                "attributes": ["id", "inner-modal"]
+                            }
+                        }))
+                    } else {
+                        Ok(json!({
+                            "node": {
+                                "nodeId": 42,
+                                "backendNodeId": 42,
+                                "nodeName": "BUTTON",
+                                "localName": "button",
+                                "attributes": []
+                            }
+                        }))
+                    }
+                }
+                _ => Ok(json!({})),
+            },
+        )
+        .await;
+
+    let cdp = CdpClient::connect(&inner_server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = make_tree_with_oopif();
+    let mut store = SnapshotStore::new();
+    capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+    let btn_ref = store.entries()[0].ref_id.clone();
+    let mut human = HumanEngine::new(PacePreset::Brisk, 7);
+    let driver = CdpInputDriver::new(cdp.clone(), "sess-main");
+
+    let err = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &btn_ref)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Occluded);
+    assert!(
+        err.message.contains("inner-modal") || err.message.contains("div"),
+        "expected inner obstructing element info in message: {}",
+        err.message
+    );
+}
+
+#[tokio::test]
+async fn test_guard_suppress_typos_for_password_and_email() {
+    let server = MockCdpServer::start(|call| match call.method.as_str() {
+        "Page.getNavigationHistory" => Ok(nav_history_json("https://example.com/login", "Login")),
+        "Page.getFrameTree" => Ok(json!({
+            "frameTree": {
+                "frame": { "id": "frame-main", "url": "https://example.com/login" },
+                "childFrames": []
+            }
+        })),
+        "Page.getLayoutMetrics" => Ok(layout_metrics_json()),
+        "Accessibility.getFullAXTree" => Ok(json!({
+            "nodes": [
+                {
+                    "nodeId": "1",
+                    "role": { "value": "RootWebArea" },
+                    "name": { "value": "Login" },
+                    "childIds": ["2", "3", "4"]
+                },
+                {
+                    "nodeId": "2",
+                    "role": { "value": "textbox" },
+                    "name": { "value": "Password" },
+                    "backendDOMNodeId": 10,
+                    "childIds": []
+                },
+                {
+                    "nodeId": "3",
+                    "role": { "value": "textbox" },
+                    "name": { "value": "Email" },
+                    "backendDOMNodeId": 11,
+                    "childIds": []
+                },
+                {
+                    "nodeId": "4",
+                    "role": { "value": "textbox" },
+                    "name": { "value": "Username" },
+                    "backendDOMNodeId": 12,
+                    "childIds": []
+                }
+            ]
+        })),
+        "DOM.getBoxModel" => {
+            let bid = call
+                .params
+                .get("backendNodeId")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let y = match bid {
+                10 => 100.0,
+                11 => 160.0,
+                12 => 220.0,
+                _ => 0.0,
+            };
+            Ok(json!({
+                "model": { "content": [50.0, y, 250.0, y, 250.0, y + 36.0, 50.0, y + 36.0] }
+            }))
+        }
+        "DOM.getNodeForLocation" => {
+            let y = call.params.get("y").and_then(Value::as_i64).unwrap_or(0);
+            let bid = if y < 150 {
+                10
+            } else if y < 210 {
+                11
+            } else {
+                12
+            };
+            Ok(json!({ "backendNodeId": bid }))
+        }
+        "DOM.describeNode" => {
+            let bid = call
+                .params
+                .get("backendNodeId")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let input_type = match bid {
+                10 => "password",
+                11 => "email",
+                _ => "text",
+            };
+            Ok(json!({
+                "node": {
+                    "nodeId": bid,
+                    "backendNodeId": bid,
+                    "nodeName": "INPUT",
+                    "localName": "input",
+                    "attributes": ["type", input_type]
+                }
+            }))
+        }
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    let mut store = SnapshotStore::new();
+    capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+
+    let pw_ref = store
+        .entries()
+        .into_iter()
+        .find(|e| e.name == "Password")
+        .unwrap()
+        .ref_id
+        .clone();
+    let email_ref = store
+        .entries()
+        .into_iter()
+        .find(|e| e.name == "Email")
+        .unwrap()
+        .ref_id
+        .clone();
+    let user_ref = store
+        .entries()
+        .into_iter()
+        .find(|e| e.name == "Username")
+        .unwrap()
+        .ref_id
+        .clone();
+
+    let mut human = HumanEngine::new(PacePreset::Brisk, 1);
+    let driver = CdpInputDriver::new(cdp.clone(), "sess-main");
+
+    let pw = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &pw_ref)
+        .await
+        .unwrap();
+    assert!(pw.suppress_typos, "password field must suppress typos");
+
+    let email = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &email_ref)
+        .await
+        .unwrap();
+    assert!(email.suppress_typos, "email field must suppress typos");
+
+    let user = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &user_ref)
+        .await
+        .unwrap();
+    assert!(!user.suppress_typos, "text field should allow typos");
+}

@@ -1,0 +1,1447 @@
+use std::collections::{HashMap, HashSet};
+
+use futures_util::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::cdp::{CdpClient, FrameSession, FrameSessionTree, is_method_not_found};
+use crate::error::{AppError, ErrorCode};
+use crate::human::Rect;
+
+const BOX_MODEL_CONCURRENCY: usize = 16;
+
+const INTERACTIVE_ROLES: &[&str] = &[
+    "button",
+    "link",
+    "textbox",
+    "searchbox",
+    "combobox",
+    "checkbox",
+    "radio",
+    "switch",
+    "tab",
+    "menuitem",
+    "option",
+    "slider",
+    "spinbutton",
+];
+
+const CONTEXT_ROLES: &[&str] = &[
+    "heading",
+    "navigation",
+    "main",
+    "form",
+    "dialog",
+    "alertdialog",
+    "region",
+    "banner",
+    "contentinfo",
+    "complementary",
+    "iframe",
+];
+
+/// Stable cross-frame identity for an interactive element inside a document generation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RefKey {
+    pub session_id: String,
+    pub frame_id: String,
+    pub backend_dom_node_id: i64,
+}
+
+/// Snapshot entry stored per active `@eN` ref.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RefEntry {
+    pub ref_id: String,
+    pub key: RefKey,
+    pub role: String,
+    pub name: String,
+    pub value: Option<String>,
+    pub viewport_box: Option<Rect>,
+    pub input_type: Option<String>,
+}
+
+/// Per-session store preserving stable `@eN` assignments and previous snapshot text for `--delta`.
+#[derive(Debug, Default)]
+pub struct SnapshotStore {
+    next_ref_num: u64,
+    key_to_ref: HashMap<RefKey, String>,
+    entries: HashMap<String, RefEntry>,
+    entry_order: Vec<String>,
+    last_text: Option<String>,
+    last_nav_generation: u64,
+}
+
+impl SnapshotStore {
+    /// Creates an empty snapshot store starting ref allocation at `@e1`.
+    pub fn new() -> Self {
+        Self {
+            next_ref_num: 1,
+            key_to_ref: HashMap::new(),
+            entries: HashMap::new(),
+            entry_order: Vec::new(),
+            last_text: None,
+            last_nav_generation: 0,
+        }
+    }
+
+    /// Clears all refs, previous snapshot text, and resets `@eN` numbering to `@e1`.
+    pub fn reset_on_navigation(&mut self) {
+        self.next_ref_num = 1;
+        self.key_to_ref.clear();
+        self.entries.clear();
+        self.entry_order.clear();
+        self.last_text = None;
+    }
+
+    /// Returns the last main-frame navigation generation observed by this store.
+    pub fn last_nav_generation(&self) -> u64 {
+        self.last_nav_generation
+    }
+
+    /// Records the latest main-frame navigation generation.
+    pub fn set_last_nav_generation(&mut self, generation: u64) {
+        self.last_nav_generation = generation;
+    }
+
+    /// Looks up an active ref entry by `@eN`.
+    pub fn get(&self, ref_id: &str) -> Option<&RefEntry> {
+        self.entries.get(ref_id)
+    }
+
+    /// Returns active ref entries in document traversal order.
+    pub fn entries(&self) -> Vec<&RefEntry> {
+        self.entry_order
+            .iter()
+            .filter_map(|id| self.entries.get(id))
+            .collect()
+    }
+
+    /// Returns the most recently stored full snapshot text (used for `--delta` diffs).
+    pub fn last_text(&self) -> Option<&str> {
+        self.last_text.as_deref()
+    }
+
+    /// Stores the latest full snapshot text for future `--delta` diffs.
+    pub fn set_last_text(&mut self, text: String) {
+        self.last_text = Some(text);
+    }
+
+    /// Reconciles the active ref map against `candidates`, retiring removed refs without recycling IDs.
+    pub(crate) fn commit_entries(&mut self, candidates: Vec<RefEntryDraft>) -> Vec<RefEntry> {
+        let mut new_key_to_ref = HashMap::with_capacity(candidates.len());
+        let mut new_entries = HashMap::with_capacity(candidates.len());
+        let mut new_order = Vec::with_capacity(candidates.len());
+        let mut result = Vec::with_capacity(candidates.len());
+
+        for draft in candidates {
+            let ref_id = if let Some(existing) = self.key_to_ref.get(&draft.key) {
+                existing.clone()
+            } else {
+                let id = format!("@e{}", self.next_ref_num);
+                self.next_ref_num = self.next_ref_num.saturating_add(1);
+                id
+            };
+            new_key_to_ref.insert(draft.key.clone(), ref_id.clone());
+            let entry = RefEntry {
+                ref_id: ref_id.clone(),
+                key: draft.key,
+                role: draft.role,
+                name: draft.name,
+                value: draft.value,
+                viewport_box: draft.viewport_box,
+                input_type: draft.input_type,
+            };
+            new_order.push(ref_id.clone());
+            new_entries.insert(ref_id, entry.clone());
+            result.push(entry);
+        }
+
+        self.key_to_ref = new_key_to_ref;
+        self.entries = new_entries;
+        self.entry_order = new_order;
+        result
+    }
+}
+
+/// Options controlling snapshot formatting and diffing.
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotOpts {
+    pub interactive_only: bool,
+    pub delta: bool,
+    pub max_depth: Option<usize>,
+}
+
+/// Result returned by [`capture_snapshot`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotResult {
+    pub url: String,
+    pub title: String,
+    pub viewport: (f64, f64),
+    pub dpr: f64,
+    pub readable_words: usize,
+    pub text: String,
+    pub is_delta: bool,
+    pub ref_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FrameOwnerHop {
+    pub parent_session_id: String,
+    pub owner_backend_node_id: i64,
+    pub parent_offset_x: f64,
+    pub parent_offset_y: f64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FrameTransform {
+    pub offset_x: f64,
+    pub offset_y: f64,
+    /// Intersection of ancestor iframe content boxes in top-level CSS viewport coords.
+    pub iframe_clip: Option<Rect>,
+    /// Ancestor iframe hops ordered outermost (main session) to innermost (immediate parent).
+    pub owner_chain: Vec<FrameOwnerHop>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RefEntryDraft {
+    pub key: RefKey,
+    pub role: String,
+    pub name: String,
+    pub value: Option<String>,
+    pub viewport_box: Option<Rect>,
+    pub input_type: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct AxNode {
+    node_id: String,
+    ignored: bool,
+    role: String,
+    name: String,
+    value: Option<String>,
+    input_type: Option<String>,
+    backend_dom_node_id: Option<i64>,
+    frame_id: Option<String>,
+    child_ids: Vec<String>,
+    parent_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct SessionAxTree {
+    session_id: String,
+    default_frame_id: String,
+    nodes: HashMap<String, AxNode>,
+    root_ids: Vec<String>,
+    /// Extra same-origin child frame trees keyed by owner `frame_id`.
+    same_origin_children: HashMap<String, SessionAxTree>,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedChildOopif {
+    session: FrameSession,
+    owner_backend_node_id: Option<i64>,
+    transform: FrameTransform,
+    ax_tree: SessionAxTree,
+}
+
+/// Counts readable words across Latin tokens and CJK ideographs/kana/hangul.
+///
+/// Latin words are counted by whitespace-delimited tokens containing an alphanumeric character;
+/// CJK characters are converted at `ceil(cjk_chars / 1.8)` words.
+pub fn count_readable_words(text: &str) -> usize {
+    let mut latin_words = 0usize;
+    let mut cjk_chars = 0usize;
+    let mut in_latin_token = false;
+    let mut token_has_alnum = false;
+
+    for ch in text.chars() {
+        if is_cjk_char(ch) {
+            if in_latin_token && token_has_alnum {
+                latin_words += 1;
+            }
+            in_latin_token = false;
+            token_has_alnum = false;
+            cjk_chars += 1;
+        } else if ch.is_whitespace() {
+            if in_latin_token && token_has_alnum {
+                latin_words += 1;
+            }
+            in_latin_token = false;
+            token_has_alnum = false;
+        } else {
+            in_latin_token = true;
+            if ch.is_alphanumeric() {
+                token_has_alnum = true;
+            }
+        }
+    }
+
+    if in_latin_token && token_has_alnum {
+        latin_words += 1;
+    }
+
+    // Exact integer ceil(cjk_chars / 1.8) = ceil(cjk_chars * 5 / 9).
+    let cjk_words = if cjk_chars == 0 {
+        0
+    } else {
+        (cjk_chars * 5).div_ceil(9)
+    };
+
+    latin_words + cjk_words
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3040..=0x309F // Hiragana
+            | 0x30A0..=0x30FF // Katakana
+            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xAC00..=0xD7AF // Hangul Syllables
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0x20000..=0x2EBEF // CJK Unified Ideographs Extensions B-F
+    )
+}
+
+/// Captures a unified accessibility snapshot across the main frame, same-origin subframes,
+/// and attached cross-origin OOPIF sessions using zero `Runtime.*` CDP calls.
+pub async fn capture_snapshot(
+    cdp: &CdpClient,
+    frame_tree: &FrameSessionTree,
+    store: &mut SnapshotStore,
+    opts: SnapshotOpts,
+) -> Result<SnapshotResult, AppError> {
+    if frame_tree.is_target_gone() {
+        return Err(AppError::new(
+            ErrorCode::TabGone,
+            format!("pinned tab {} is gone", frame_tree.target_id()),
+        )
+        .with_hint("Run `manual-browser tab new` or switch to another owned tab."));
+    }
+
+    let current_gen = frame_tree.main_nav_generation();
+    if current_gen != store.last_nav_generation() {
+        store.reset_on_navigation();
+        store.set_last_nav_generation(current_gen);
+    }
+
+    let main_sid = frame_tree.page_session_id();
+    let main_frame_id = frame_tree.main_frame_id();
+
+    let (metrics, frame_tree_val, nav_history_res) = tokio::join!(
+        cdp.page_get_layout_metrics(main_sid),
+        cdp.page_get_frame_tree(main_sid),
+        cdp.page_get_navigation_history(main_sid),
+    );
+    let metrics = metrics?;
+    let frame_tree_val = frame_tree_val?;
+    let (viewport, dpr) = parse_layout_metrics(&metrics);
+    let (url, title) = parse_url_and_title(nav_history_res, &frame_tree_val)?;
+
+    let main_ax_raw = cdp.ax_get_full_tree(main_sid, None, None).await?;
+    let mut main_ax = parse_session_ax_tree(main_sid, main_frame_id, &main_ax_raw);
+
+    let oopif_sessions = frame_tree.child_sessions();
+    let oopif_frame_ids: HashSet<String> =
+        oopif_sessions.iter().map(|s| s.frame_id.clone()).collect();
+
+    // Fetch AX trees for same-origin child frames not already covered by attached OOPIFs.
+    let mut same_origin_ids = Vec::new();
+    collect_same_origin_frames(
+        &frame_tree_val,
+        main_frame_id,
+        &oopif_frame_ids,
+        &mut same_origin_ids,
+    );
+    for child_fid in same_origin_ids {
+        if has_nodes_for_frame(&main_ax, &child_fid) {
+            continue;
+        }
+        if let Ok(raw) = cdp.ax_get_full_tree(main_sid, Some(&child_fid), None).await {
+            let child_tree = parse_session_ax_tree(main_sid, &child_fid, &raw);
+            if !child_tree.nodes.is_empty() {
+                main_ax.same_origin_children.insert(child_fid, child_tree);
+            }
+        }
+    }
+
+    // Resolve OOPIF transforms and fetch each attached child OOPIF AX tree.
+    let mut prepared_oopifs: Vec<PreparedChildOopif> = Vec::with_capacity(oopif_sessions.len());
+    for session in oopif_sessions {
+        let Ok(transform) = resolve_frame_transform(cdp, frame_tree, &session.session_id).await
+        else {
+            continue;
+        };
+        let owner_backend_node_id = transform
+            .owner_chain
+            .last()
+            .map(|h| h.owner_backend_node_id);
+        let Ok(ax_raw) = cdp.ax_get_full_tree(&session.session_id, None, None).await else {
+            continue;
+        };
+        let ax_tree = parse_session_ax_tree(&session.session_id, &session.frame_id, &ax_raw);
+        prepared_oopifs.push(PreparedChildOopif {
+            session,
+            owner_backend_node_id,
+            transform,
+            ax_tree,
+        });
+    }
+
+    // Group OOPIFs by parent session and resolve owner matching.
+    let mut oopifs_by_parent_owner: HashMap<(String, i64), usize> = HashMap::new();
+    let mut oopifs_by_parent: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut transforms_by_session: HashMap<String, FrameTransform> = HashMap::new();
+    transforms_by_session.insert(
+        main_sid.to_string(),
+        FrameTransform {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            iframe_clip: None,
+            owner_chain: Vec::new(),
+        },
+    );
+
+    for (idx, child) in prepared_oopifs.iter().enumerate() {
+        transforms_by_session.insert(child.session.session_id.clone(), child.transform.clone());
+        oopifs_by_parent
+            .entry(child.session.parent_session_id.clone())
+            .or_default()
+            .push(idx);
+        if let Some(owner_bid) = child.owner_backend_node_id {
+            oopifs_by_parent_owner
+                .insert((child.session.parent_session_id.clone(), owner_bid), idx);
+        }
+    }
+
+    // Collect interactive nodes (for box model batching) + readable text words in unified document order.
+    let mut visited_oopifs: HashSet<usize> = HashSet::new();
+    let mut drafts: Vec<RefEntryDraft> = Vec::new();
+    let mut key_to_draft_idx: HashMap<RefKey, usize> = HashMap::new();
+    let mut readable_text = String::new();
+    let mut lines: Vec<String> = Vec::new();
+
+    let ctx = BuildContext {
+        interactive_only: opts.interactive_only,
+        max_depth: opts.max_depth,
+        prepared_oopifs: &prepared_oopifs,
+        oopifs_by_parent_owner: &oopifs_by_parent_owner,
+        oopifs_by_parent: &oopifs_by_parent,
+    };
+
+    let mut visited_same_origin: HashSet<String> = HashSet::new();
+    render_session_tree(
+        &ctx,
+        &main_ax,
+        0,
+        &mut visited_oopifs,
+        &mut visited_same_origin,
+        &mut drafts,
+        &mut key_to_draft_idx,
+        &mut readable_text,
+        &mut lines,
+    );
+
+    // Build placeholder lines with stable ref IDs by committing drafts after batching boxes.
+    let box_results = stream::iter(drafts.iter().enumerate())
+        .map(|(idx, draft)| {
+            let cdp = cdp.clone();
+            let sid = draft.key.session_id.clone();
+            let bid = draft.key.backend_dom_node_id;
+            let transform = transforms_by_session.get(&sid).cloned();
+            async move {
+                let res = cdp.dom_get_box_model(&sid, bid).await.ok();
+                let rect = res
+                    .as_ref()
+                    .and_then(|val| extract_quad_rect(val, true))
+                    .and_then(|local_rect| match transform {
+                        Some(tr) => translate_and_clip(local_rect, &tr),
+                        None => Some(local_rect),
+                    });
+                (idx, rect)
+            }
+        })
+        .buffer_unordered(BOX_MODEL_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+
+    for (idx, rect) in box_results {
+        if let Some(draft) = drafts.get_mut(idx) {
+            draft.viewport_box = rect;
+        }
+    }
+
+    let committed = store.commit_entries(drafts);
+    // Replace temporary `{{REF:idx}}` tokens with final `@eN` IDs.
+    let mut resolved_lines = Vec::with_capacity(lines.len());
+    for mut line in lines {
+        for (idx, entry) in committed.iter().enumerate() {
+            let token = format!("{{{{REF:{idx}}}}}");
+            if line.contains(&token) {
+                line = line.replace(&token, &entry.ref_id);
+            }
+        }
+        resolved_lines.push(line);
+    }
+
+    let full_text = resolved_lines.join("\n");
+    let readable_words = count_readable_words(&readable_text);
+    let (text, is_delta) = if opts.delta {
+        if let Some(prev) = store.last_text() {
+            (diff_lines(prev, &full_text), true)
+        } else {
+            (full_text.clone(), false)
+        }
+    } else {
+        (full_text.clone(), false)
+    };
+    store.set_last_text(full_text);
+
+    Ok(SnapshotResult {
+        url,
+        title,
+        viewport,
+        dpr,
+        readable_words,
+        text,
+        is_delta,
+        ref_count: committed.len(),
+    })
+}
+
+struct BuildContext<'a> {
+    interactive_only: bool,
+    max_depth: Option<usize>,
+    prepared_oopifs: &'a [PreparedChildOopif],
+    oopifs_by_parent_owner: &'a HashMap<(String, i64), usize>,
+    oopifs_by_parent: &'a HashMap<String, Vec<usize>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_session_tree(
+    ctx: &BuildContext<'_>,
+    ax_tree: &SessionAxTree,
+    depth: usize,
+    visited_oopifs: &mut HashSet<usize>,
+    visited_same_origin: &mut HashSet<String>,
+    drafts: &mut Vec<RefEntryDraft>,
+    key_to_draft_idx: &mut HashMap<RefKey, usize>,
+    readable_text: &mut String,
+    lines: &mut Vec<String>,
+) {
+    for root_id in &ax_tree.root_ids {
+        render_ax_node(
+            ctx,
+            ax_tree,
+            root_id,
+            None,
+            depth,
+            visited_oopifs,
+            visited_same_origin,
+            drafts,
+            key_to_draft_idx,
+            readable_text,
+            lines,
+        );
+    }
+
+    // Splice any same-origin child frame trees not already nested under an AX Iframe node.
+    let mut same_origin_keys: Vec<String> = ax_tree.same_origin_children.keys().cloned().collect();
+    same_origin_keys.sort();
+    for fid in same_origin_keys {
+        if visited_same_origin.insert(fid.clone()) {
+            if let Some(child_tree) = ax_tree.same_origin_children.get(&fid) {
+                let indent = "  ".repeat(depth);
+                lines.push(format!(
+                    "{indent}- [iframe frame=\"{}\"]",
+                    escape_attr(&fid)
+                ));
+                render_session_tree(
+                    ctx,
+                    child_tree,
+                    depth + 1,
+                    visited_oopifs,
+                    visited_same_origin,
+                    drafts,
+                    key_to_draft_idx,
+                    readable_text,
+                    lines,
+                );
+            }
+        }
+    }
+
+    // Splice any child OOPIFs owned by this session that were not matched to an AX Iframe node.
+    if let Some(indices) = ctx.oopifs_by_parent.get(&ax_tree.session_id) {
+        for &idx in indices {
+            if visited_oopifs.insert(idx) {
+                let child = &ctx.prepared_oopifs[idx];
+                let indent = "  ".repeat(depth);
+                lines.push(format!(
+                    "{indent}- [iframe url=\"{}\"]",
+                    escape_attr(&child.session.url)
+                ));
+                render_session_tree(
+                    ctx,
+                    &child.ax_tree,
+                    depth + 1,
+                    visited_oopifs,
+                    visited_same_origin,
+                    drafts,
+                    key_to_draft_idx,
+                    readable_text,
+                    lines,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ax_node(
+    ctx: &BuildContext<'_>,
+    ax_tree: &SessionAxTree,
+    node_id: &str,
+    parent_name: Option<&str>,
+    depth: usize,
+    visited_oopifs: &mut HashSet<usize>,
+    visited_same_origin: &mut HashSet<String>,
+    drafts: &mut Vec<RefEntryDraft>,
+    key_to_draft_idx: &mut HashMap<RefKey, usize>,
+    readable_text: &mut String,
+    lines: &mut Vec<String>,
+) {
+    if let Some(max_d) = ctx.max_depth {
+        if depth > max_d {
+            return;
+        }
+    }
+    let Some(node) = ax_tree.nodes.get(node_id) else {
+        return;
+    };
+    if node.ignored {
+        return;
+    }
+
+    let role_lower = node.role.to_ascii_lowercase();
+    if role_lower == "inlinetextbox" {
+        return;
+    }
+
+    // Accumulate readable text for L2 dwelling regardless of interactive filter.
+    if role_lower == "statictext" && !node.name.trim().is_empty() {
+        if !readable_text.is_empty() {
+            readable_text.push(' ');
+        }
+        readable_text.push_str(node.name.trim());
+    }
+
+    // RootWebArea / WebArea / generic containers simply pass through without wasting indent levels.
+    let is_passthrough = matches!(
+        role_lower.as_str(),
+        "rootwebarea" | "webarea" | "generic" | "none" | "paragraph"
+    );
+
+    if role_lower == "iframe" {
+        let matched_oopif = node.backend_dom_node_id.and_then(|bid| {
+            ctx.oopifs_by_parent_owner
+                .get(&(ax_tree.session_id.clone(), bid))
+                .copied()
+        });
+        let indent = "  ".repeat(depth);
+        if let Some(oopif_idx) = matched_oopif {
+            if visited_oopifs.insert(oopif_idx) {
+                let child = &ctx.prepared_oopifs[oopif_idx];
+                lines.push(format!(
+                    "{indent}- [iframe url=\"{}\"]",
+                    escape_attr(&child.session.url)
+                ));
+                render_session_tree(
+                    ctx,
+                    &child.ax_tree,
+                    depth + 1,
+                    visited_oopifs,
+                    visited_same_origin,
+                    drafts,
+                    key_to_draft_idx,
+                    readable_text,
+                    lines,
+                );
+                return;
+            }
+        }
+        let iframe_label = if node.name.is_empty() {
+            format!("{indent}- [iframe]")
+        } else {
+            format!("{indent}- [iframe name=\"{}\"]", escape_attr(&node.name))
+        };
+        let before_len = lines.len();
+        lines.push(iframe_label);
+        for cid in &node.child_ids {
+            render_ax_node(
+                ctx,
+                ax_tree,
+                cid,
+                None,
+                depth + 1,
+                visited_oopifs,
+                visited_same_origin,
+                drafts,
+                key_to_draft_idx,
+                readable_text,
+                lines,
+            );
+        }
+        if let Some(ref fid) = node.frame_id {
+            if fid != &ax_tree.default_frame_id {
+                if let Some(child_tree) = ax_tree.same_origin_children.get(fid) {
+                    if visited_same_origin.insert(fid.clone()) {
+                        render_session_tree(
+                            ctx,
+                            child_tree,
+                            depth + 1,
+                            visited_oopifs,
+                            visited_same_origin,
+                            drafts,
+                            key_to_draft_idx,
+                            readable_text,
+                            lines,
+                        );
+                    }
+                }
+            }
+        }
+        if ctx.interactive_only && lines.len() == before_len + 1 {
+            lines.pop();
+        }
+        return;
+    }
+
+    let is_interactive = is_interactive_role(&role_lower);
+    if is_interactive {
+        let indent = "  ".repeat(depth);
+        let mut line = format!("{indent}- {role_lower}");
+        if !node.name.is_empty() {
+            line.push_str(&format!(" \"{}\"", escape_attr(&node.name)));
+        }
+        if let Some(val) = node.value.as_deref() {
+            if !val.is_empty() {
+                line.push_str(&format!(" value=\"{}\"", escape_attr(val)));
+            }
+        }
+        if let Some(bid) = node.backend_dom_node_id {
+            let key = RefKey {
+                session_id: ax_tree.session_id.clone(),
+                frame_id: node
+                    .frame_id
+                    .clone()
+                    .unwrap_or_else(|| ax_tree.default_frame_id.clone()),
+                backend_dom_node_id: bid,
+            };
+            let draft_idx = if let Some(&idx) = key_to_draft_idx.get(&key) {
+                idx
+            } else {
+                let idx = drafts.len();
+                key_to_draft_idx.insert(key.clone(), idx);
+                drafts.push(RefEntryDraft {
+                    key,
+                    role: role_lower.clone(),
+                    name: node.name.clone(),
+                    value: node.value.clone(),
+                    viewport_box: None,
+                    input_type: node.input_type.clone(),
+                });
+                idx
+            };
+            line.push_str(&format!(" [{{{{REF:{draft_idx}}}}}]"));
+        }
+        lines.push(line);
+        let child_parent_name = if node.name.is_empty() {
+            None
+        } else {
+            Some(node.name.as_str())
+        };
+        for cid in &node.child_ids {
+            render_ax_node(
+                ctx,
+                ax_tree,
+                cid,
+                child_parent_name,
+                depth + 1,
+                visited_oopifs,
+                visited_same_origin,
+                drafts,
+                key_to_draft_idx,
+                readable_text,
+                lines,
+            );
+        }
+        return;
+    }
+
+    if is_passthrough {
+        for cid in &node.child_ids {
+            render_ax_node(
+                ctx,
+                ax_tree,
+                cid,
+                parent_name,
+                depth,
+                visited_oopifs,
+                visited_same_origin,
+                drafts,
+                key_to_draft_idx,
+                readable_text,
+                lines,
+            );
+        }
+        return;
+    }
+
+    if role_lower == "statictext" {
+        if !ctx.interactive_only && !node.name.trim().is_empty() {
+            let trimmed = node.name.trim();
+            if parent_name != Some(trimmed) {
+                let indent = "  ".repeat(depth);
+                lines.push(format!("{indent}- text \"{}\"", escape_attr(trimmed)));
+            }
+        }
+        return;
+    }
+
+    let is_context = CONTEXT_ROLES.contains(&role_lower.as_str());
+    let should_emit_self = !ctx.interactive_only || (is_context && !node.name.is_empty());
+
+    if should_emit_self {
+        let indent = "  ".repeat(depth);
+        let line = if node.name.is_empty() {
+            format!("{indent}- {role_lower}")
+        } else {
+            format!("{indent}- {role_lower} \"{}\"", escape_attr(&node.name))
+        };
+        lines.push(line);
+        let next_parent_name = if node.name.is_empty() {
+            parent_name
+        } else {
+            Some(node.name.as_str())
+        };
+        for cid in &node.child_ids {
+            render_ax_node(
+                ctx,
+                ax_tree,
+                cid,
+                next_parent_name,
+                depth + 1,
+                visited_oopifs,
+                visited_same_origin,
+                drafts,
+                key_to_draft_idx,
+                readable_text,
+                lines,
+            );
+        }
+    } else {
+        for cid in &node.child_ids {
+            render_ax_node(
+                ctx,
+                ax_tree,
+                cid,
+                parent_name,
+                depth,
+                visited_oopifs,
+                visited_same_origin,
+                drafts,
+                key_to_draft_idx,
+                readable_text,
+                lines,
+            );
+        }
+    }
+}
+
+pub(crate) fn is_interactive_role(role_lower: &str) -> bool {
+    INTERACTIVE_ROLES.contains(&role_lower)
+}
+
+/// Resolves the ancestor OOPIF offset/clip chain from the main page session down to `session_id`.
+pub(crate) async fn resolve_frame_transform(
+    cdp: &CdpClient,
+    frame_tree: &FrameSessionTree,
+    session_id: &str,
+) -> Result<FrameTransform, AppError> {
+    if session_id == frame_tree.page_session_id() {
+        return Ok(FrameTransform {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            iframe_clip: None,
+            owner_chain: Vec::new(),
+        });
+    }
+
+    let sessions = frame_tree.child_sessions();
+    let by_sid: HashMap<&str, &FrameSession> = sessions
+        .iter()
+        .map(|s| (s.session_id.as_str(), s))
+        .collect();
+
+    let mut hops_inner_to_outer: Vec<(&str, &str)> = Vec::new();
+    let mut cursor = session_id;
+    let mut seen: HashSet<&str> = HashSet::new();
+
+    while cursor != frame_tree.page_session_id() {
+        if !seen.insert(cursor) {
+            return Err(AppError::new(
+                ErrorCode::StaleRef,
+                format!("cyclic frame session tree detected at {cursor}"),
+            ));
+        }
+        let Some(fs) = by_sid.get(cursor) else {
+            return Err(AppError::new(
+                ErrorCode::StaleRef,
+                format!("child iframe session {cursor} is no longer attached"),
+            )
+            .with_hint("Re-run `manual-browser snapshot` to refresh refs."));
+        };
+        hops_inner_to_outer.push((fs.parent_session_id.as_str(), fs.frame_id.as_str()));
+        cursor = fs.parent_session_id.as_str();
+    }
+
+    hops_inner_to_outer.reverse();
+
+    let mut offset_x = 0.0;
+    let mut offset_y = 0.0;
+    let mut iframe_clip: Option<Rect> = None;
+    let mut owner_chain = Vec::with_capacity(hops_inner_to_outer.len());
+
+    for (parent_sid, child_frame_id) in hops_inner_to_outer {
+        let owner_res = cdp
+            .dom_get_frame_owner(parent_sid, child_frame_id)
+            .await
+            .map_err(|e| {
+                AppError::new(
+                    ErrorCode::StaleRef,
+                    format!(
+                        "iframe owner for frame {child_frame_id} is unavailable: {}",
+                        e.message
+                    ),
+                )
+                .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
+            })?;
+        let owner_backend_node_id = owner_res
+            .get("backendNodeId")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                AppError::new(
+                    ErrorCode::StaleRef,
+                    format!("DOM.getFrameOwner missing backendNodeId for frame {child_frame_id}"),
+                )
+                .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
+            })?;
+
+        let box_res = cdp
+            .dom_get_box_model(parent_sid, owner_backend_node_id)
+            .await
+            .map_err(|e| {
+                AppError::new(
+                    ErrorCode::StaleRef,
+                    format!(
+                        "iframe owner box model unavailable for frame {child_frame_id}: {}",
+                        e.message
+                    ),
+                )
+                .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
+            })?;
+        let owner_local_rect = extract_quad_rect(&box_res, false).ok_or_else(|| {
+            AppError::new(
+                ErrorCode::StaleRef,
+                format!("iframe owner box model is empty for frame {child_frame_id}"),
+            )
+            .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
+        })?;
+
+        owner_chain.push(FrameOwnerHop {
+            parent_session_id: parent_sid.to_string(),
+            owner_backend_node_id,
+            parent_offset_x: offset_x,
+            parent_offset_y: offset_y,
+        });
+
+        let owner_top_rect = Rect {
+            x: owner_local_rect.x + offset_x,
+            y: owner_local_rect.y + offset_y,
+            width: owner_local_rect.width,
+            height: owner_local_rect.height,
+        };
+        iframe_clip = match iframe_clip {
+            Some(existing) => Some(intersect_rect(existing, owner_top_rect).unwrap_or(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            })),
+            None => Some(owner_top_rect),
+        };
+        offset_x += owner_local_rect.x;
+        offset_y += owner_local_rect.y;
+    }
+
+    Ok(FrameTransform {
+        offset_x,
+        offset_y,
+        iframe_clip,
+        owner_chain,
+    })
+}
+
+pub(crate) fn translate_and_clip(local_rect: Rect, transform: &FrameTransform) -> Option<Rect> {
+    let translated = Rect {
+        x: local_rect.x + transform.offset_x,
+        y: local_rect.y + transform.offset_y,
+        width: local_rect.width,
+        height: local_rect.height,
+    };
+    if translated.width <= 0.0 || translated.height <= 0.0 {
+        return None;
+    }
+    match transform.iframe_clip {
+        Some(clip) => intersect_rect(translated, clip),
+        None => Some(translated),
+    }
+}
+
+pub(crate) fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    let width = x1 - x0;
+    let height = y1 - y0;
+    if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
+        return None;
+    }
+    Some(Rect {
+        x: x0,
+        y: y0,
+        width,
+        height,
+    })
+}
+
+/// Extracts an axis-aligned rectangle from a CDP `DOM.getBoxModel` response.
+///
+/// Uses `content` quad first for iframe owner offset computation (`prefer_border == false`) and
+/// `border` quad first with `content` fallback for interactive targets (`prefer_border == true`).
+pub(crate) fn extract_quad_rect(response: &Value, prefer_border: bool) -> Option<Rect> {
+    let model = response.get("model").unwrap_or(response);
+    let primary_key = if prefer_border { "border" } else { "content" };
+    let fallback_key = if prefer_border { "content" } else { "border" };
+    let quad = model
+        .get(primary_key)
+        .and_then(parse_quad)
+        .or_else(|| model.get(fallback_key).and_then(parse_quad))?;
+    if quad.width <= 0.0 || quad.height <= 0.0 {
+        return None;
+    }
+    Some(quad)
+}
+
+fn parse_quad(value: &Value) -> Option<Rect> {
+    let arr = value.as_array()?;
+    if arr.len() < 8 {
+        return None;
+    }
+    let mut xs = [0.0f64; 4];
+    let mut ys = [0.0f64; 4];
+    for i in 0..4 {
+        let x = arr[i * 2].as_f64()?;
+        let y = arr[i * 2 + 1].as_f64()?;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        xs[i] = x;
+        ys[i] = y;
+    }
+    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
+    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    let min_y = ys.into_iter().fold(f64::INFINITY, f64::min);
+    let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    Some(Rect {
+        x: min_x,
+        y: min_y,
+        width: max_x - min_x,
+        height: max_y - min_y,
+    })
+}
+
+pub(crate) fn parse_layout_metrics(metrics: &Value) -> ((f64, f64), f64) {
+    let width = metrics
+        .pointer("/cssVisualViewport/clientWidth")
+        .or_else(|| metrics.pointer("/visualViewport/clientWidth"))
+        .or_else(|| metrics.pointer("/cssLayoutViewport/clientWidth"))
+        .or_else(|| metrics.pointer("/layoutViewport/clientWidth"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1280.0);
+    let height = metrics
+        .pointer("/cssVisualViewport/clientHeight")
+        .or_else(|| metrics.pointer("/visualViewport/clientHeight"))
+        .or_else(|| metrics.pointer("/cssLayoutViewport/clientHeight"))
+        .or_else(|| metrics.pointer("/layoutViewport/clientHeight"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(720.0);
+    let dpr = metrics
+        .get("devicePixelRatio")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1.0);
+    ((width, height), dpr)
+}
+
+fn parse_url_and_title(
+    nav_history_res: Result<Value, AppError>,
+    frame_tree_val: &Value,
+) -> Result<(String, String), AppError> {
+    let fallback_url = frame_tree_val
+        .pointer("/frameTree/frame/url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    match nav_history_res {
+        Ok(val) => {
+            let idx = val
+                .get("currentIndex")
+                .and_then(Value::as_u64)
+                .map(|i| i as usize);
+            let entry = idx.and_then(|i| {
+                val.get("entries")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.get(i))
+            });
+            if let Some(entry) = entry {
+                let url = entry
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&fallback_url)
+                    .to_string();
+                let title = entry
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                Ok((url, title))
+            } else {
+                Ok((fallback_url, String::new()))
+            }
+        }
+        Err(err) if is_method_not_found(&err) => Ok((fallback_url, String::new())),
+        Err(err) => Err(err),
+    }
+}
+
+fn collect_same_origin_frames(
+    frame_tree_val: &Value,
+    main_frame_id: &str,
+    oopif_frame_ids: &HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    fn walk(
+        node: &Value,
+        main_frame_id: &str,
+        oopif_frame_ids: &HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        if let Some(fid) = node.pointer("/frame/id").and_then(Value::as_str) {
+            if fid != main_frame_id && !oopif_frame_ids.contains(fid) {
+                out.push(fid.to_string());
+            }
+        }
+        if let Some(children) = node.get("childFrames").and_then(Value::as_array) {
+            for child in children {
+                walk(child, main_frame_id, oopif_frame_ids, out);
+            }
+        }
+    }
+
+    if let Some(root) = frame_tree_val.get("frameTree") {
+        walk(root, main_frame_id, oopif_frame_ids, out);
+    }
+}
+
+fn has_nodes_for_frame(ax_tree: &SessionAxTree, frame_id: &str) -> bool {
+    ax_tree
+        .nodes
+        .values()
+        .any(|n| n.frame_id.as_deref() == Some(frame_id))
+}
+
+fn parse_session_ax_tree(session_id: &str, default_frame_id: &str, raw: &Value) -> SessionAxTree {
+    let parsed = parse_ax_nodes(raw);
+    let mut nodes: HashMap<String, AxNode> = HashMap::with_capacity(parsed.len());
+    let mut order: Vec<String> = Vec::with_capacity(parsed.len());
+    let mut referenced_children: HashSet<String> = HashSet::new();
+
+    for node in parsed {
+        for cid in &node.child_ids {
+            referenced_children.insert(cid.clone());
+        }
+        order.push(node.node_id.clone());
+        nodes.insert(node.node_id.clone(), node);
+    }
+
+    let root_ids: Vec<String> = order
+        .into_iter()
+        .filter(|id| {
+            let has_parent = nodes.get(id).and_then(|n| n.parent_id.as_ref()).is_some();
+            !has_parent && !referenced_children.contains(id)
+        })
+        .collect();
+
+    SessionAxTree {
+        session_id: session_id.to_string(),
+        default_frame_id: default_frame_id.to_string(),
+        nodes,
+        root_ids,
+        same_origin_children: HashMap::new(),
+    }
+}
+
+fn parse_ax_nodes(raw: &Value) -> Vec<AxNode> {
+    let Some(arr) = raw.get("nodes").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(node_id) = item.get("nodeId").and_then(Value::as_str) else {
+            continue;
+        };
+        let ignored = item
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let role = ax_value_string(item.get("role")).unwrap_or_default();
+        let name = ax_value_string(item.get("name")).unwrap_or_default();
+        let value = ax_value_string(item.get("value"));
+        let input_type = item
+            .get("properties")
+            .and_then(Value::as_array)
+            .and_then(|props| {
+                props.iter().find_map(|prop| {
+                    let pname = prop.get("name").and_then(Value::as_str)?;
+                    if pname == "inputType" || pname == "type" {
+                        ax_value_string(prop.get("value"))
+                    } else {
+                        None
+                    }
+                })
+            });
+        let backend_dom_node_id = item.get("backendDOMNodeId").and_then(Value::as_i64);
+        let frame_id = item
+            .get("frameId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let parent_id = item
+            .get("parentId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let child_ids = item
+            .get("childIds")
+            .and_then(Value::as_array)
+            .map(|c| {
+                c.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        out.push(AxNode {
+            node_id: node_id.to_string(),
+            ignored,
+            role,
+            name,
+            value,
+            input_type,
+            backend_dom_node_id,
+            frame_id,
+            child_ids,
+            parent_id,
+        });
+    }
+    out
+}
+
+fn ax_value_string(field: Option<&Value>) -> Option<String> {
+    let inner = field?.get("value")?;
+    match inner {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn escape_attr(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\n', '\r'], " ")
+}
+
+/// Computes a compact line-based diff between two snapshot strings without duplicating unchanged lines.
+pub fn diff_lines(prev: &str, curr: &str) -> String {
+    if prev == curr {
+        return "(no changes)".to_string();
+    }
+    let a: Vec<&str> = if prev.is_empty() {
+        Vec::new()
+    } else {
+        prev.lines().collect()
+    };
+    let b: Vec<&str> = if curr.is_empty() {
+        Vec::new()
+    } else {
+        curr.lines().collect()
+    };
+
+    // Trim shared prefix and suffix first to keep DP matrix tiny.
+    let mut prefix = 0usize;
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (a.len() - prefix)
+        && suffix < (b.len() - prefix)
+        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let a_mid = &a[prefix..a.len() - suffix];
+    let b_mid = &b[prefix..b.len() - suffix];
+
+    let mut out = Vec::new();
+    if a_mid.len().saturating_mul(b_mid.len()) <= 250_000 {
+        let m = a_mid.len();
+        let n = b_mid.len();
+        let mut dp = vec![0usize; (m + 1) * (n + 1)];
+        let stride = n + 1;
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * stride + j] = if a_mid[i] == b_mid[j] {
+                    dp[(i + 1) * stride + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+                };
+            }
+        }
+        let mut i = 0usize;
+        let mut j = 0usize;
+        while i < m && j < n {
+            if a_mid[i] == b_mid[j] {
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+                out.push(format!("- {}", a_mid[i]));
+                i += 1;
+            } else {
+                out.push(format!("+ {}", b_mid[j]));
+                j += 1;
+            }
+        }
+        while i < m {
+            out.push(format!("- {}", a_mid[i]));
+            i += 1;
+        }
+        while j < n {
+            out.push(format!("+ {}", b_mid[j]));
+            j += 1;
+        }
+    } else {
+        for line in a_mid {
+            out.push(format!("- {line}"));
+        }
+        for line in b_mid {
+            out.push(format!("+ {line}"));
+        }
+    }
+
+    if out.is_empty() {
+        "(no changes)".to_string()
+    } else {
+        out.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(session_id: &str, frame_id: &str, bid: i64, name: &str) -> RefEntryDraft {
+        RefEntryDraft {
+            key: RefKey {
+                session_id: session_id.to_string(),
+                frame_id: frame_id.to_string(),
+                backend_dom_node_id: bid,
+            },
+            role: "button".to_string(),
+            name: name.to_string(),
+            value: None,
+            viewport_box: None,
+            input_type: None,
+        }
+    }
+
+    #[test]
+    fn test_stable_refs_and_retirement_across_snapshots() {
+        let mut store = SnapshotStore::new();
+
+        // Snapshot 1: node 1 -> @e1, node 2 -> @e2.
+        let snap1 = store.commit_entries(vec![
+            draft("s1", "f1", 1, "One"),
+            draft("s1", "f1", 2, "Two"),
+        ]);
+        assert_eq!(snap1[0].ref_id, "@e1");
+        assert_eq!(snap1[1].ref_id, "@e2");
+
+        // Snapshot 2: remove node 1, insert node 3 -> node 2 stays @e2, node 3 gets @e3 (never @e1).
+        let snap2 = store.commit_entries(vec![
+            draft("s1", "f1", 2, "Two"),
+            draft("s1", "f1", 3, "Three"),
+        ]);
+        assert_eq!(snap2[0].ref_id, "@e2");
+        assert_eq!(snap2[0].name, "Two");
+        assert_eq!(snap2[1].ref_id, "@e3");
+        assert_eq!(snap2[1].name, "Three");
+        assert!(store.get("@e1").is_none());
+        assert_eq!(store.get("@e2").unwrap().name, "Two");
+        assert_eq!(store.get("@e3").unwrap().name, "Three");
+
+        // Navigation resets counter back to @e1.
+        store.reset_on_navigation();
+        let snap3 = store.commit_entries(vec![draft("s1", "f1", 9, "Nine")]);
+        assert_eq!(snap3[0].ref_id, "@e1");
+    }
+
+    #[test]
+    fn test_delta_diff_compact() {
+        let prev = "- button \"Alpha\" [@e1]\n- button \"Beta\" [@e2]\n- button \"Gamma\" [@e3]";
+        let curr = "- button \"Alpha\" [@e1]\n- button \"Inserted\" [@e4]\n- button \"Beta\" [@e2]\n- button \"Gamma\" [@e3]";
+
+        let delta = diff_lines(prev, curr);
+        assert_eq!(delta, "+ - button \"Inserted\" [@e4]");
+        assert!(!delta.contains("Alpha"));
+        assert!(!delta.contains("Beta"));
+        assert!(!delta.contains("Gamma"));
+        assert_eq!(diff_lines(curr, curr), "(no changes)");
+    }
+
+    #[test]
+    fn test_count_readable_words_latin_and_cjk() {
+        assert_eq!(count_readable_words("hello world"), 2);
+        assert_eq!(count_readable_words("拟人化浏览器自动化"), 5);
+        assert_eq!(count_readable_words("  ...  "), 0);
+        // 2 Latin words ("click", "now") + ceil(2 CJK chars / 1.8) = 2 + 2 = 4.
+        assert_eq!(count_readable_words("click 按钮 now"), 4);
+    }
+}

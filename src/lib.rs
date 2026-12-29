@@ -3,6 +3,7 @@ pub mod config;
 pub mod error;
 pub mod human;
 pub mod launcher;
+pub mod snapshot;
 
 /// Embedded core skill markdown shipped inside the compiled binary.
 pub const CORE_SKILL_MD: &str = include_str!("../skills/core.md");
