@@ -6,9 +6,29 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
+const cargoTomlPath = path.join(repoRoot, 'Cargo.toml');
 const shimPath = path.join(repoRoot, 'packages', 'npm', 'manual-browser', 'bin', 'manual-browser.mjs');
 const binExt = process.platform === 'win32' ? '.exe' : '';
 const debugBinPath = path.join(repoRoot, 'target', 'debug', `manual-browser${binExt}`);
+
+function readCargoVersion(filePath) {
+  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+  let inPackage = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[')) {
+      inPackage = trimmed === '[package]';
+      continue;
+    }
+    if (inPackage) {
+      const match = trimmed.match(/^version\s*=\s*"([^"]+)"/);
+      if (match) return match[1];
+    }
+  }
+  throw new Error(`Could not find [package] version in ${filePath}`);
+}
+
+const expectedVersion = readCargoVersion(cargoTomlPath);
 
 assert.ok(fs.existsSync(shimPath), `Shim not found at ${shimPath}`);
 assert.ok(fs.existsSync(debugBinPath), `Compiled binary not found at ${debugBinPath}; run cargo build --bin manual-browser first`);
@@ -25,7 +45,10 @@ function runShim(args, envOverrides = {}) {
 {
   const res = runShim(['--version'], { MANUAL_BROWSER_BIN: debugBinPath });
   assert.equal(res.status, 0, `Expected exit 0 for --version, got ${res.status}. stderr: ${res.stderr}`);
-  assert.match(res.stdout, /0\.1\.0/, `Expected stdout to include 0.1.0, got: ${res.stdout}`);
+  assert.ok(
+    res.stdout.includes(expectedVersion),
+    `Expected stdout to include ${expectedVersion}, got: ${res.stdout}`,
+  );
 }
 
 // (b) skills list

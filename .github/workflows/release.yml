@@ -56,6 +56,9 @@ jobs:
       - name: Test changelog generator
         run: node scripts/test-changelog.mjs
 
+      - name: Verify bilingual changelogs
+        run: node scripts/verify-changelogs.mjs --tag "${GITHUB_REF_NAME}"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -75,7 +78,7 @@ jobs:
         run: |
           pkg_files="$(cargo package --locked --list)"
           echo "$pkg_files"
-          if echo "$pkg_files" | grep -qE '^(docs/|packages/|node_modules/|\.github/|\.superpowers/)'; then
+          if echo "$pkg_files" | grep -qE '^(docs/|packages/|node_modules/|\.github/|\.superpowers/|\.agents/)'; then
             echo "Unexpected files found in cargo package --list" >&2
             exit 1
           fi
@@ -357,6 +360,7 @@ jobs:
           node scripts/generate-changelog.mjs \
             --tag "${GITHUB_REF_NAME}" \
             --to "${GITHUB_SHA}" \
+            --prefer-existing \
             --notes-file "${RUNNER_TEMP}/release-notes.md"
 
       - name: Generate SHA256SUMS and create or update GitHub Release
@@ -389,6 +393,7 @@ jobs:
           node scripts/generate-changelog.mjs \
             --tag "${GITHUB_REF_NAME}" \
             --to "${GITHUB_SHA}" \
+            --prefer-existing \
             --update
           if git diff --quiet -- CHANGELOG.md && git ls-files --error-unmatch CHANGELOG.md >/dev/null 2>&1; then
             echo "CHANGELOG.md already up to date for ${GITHUB_REF_NAME}"

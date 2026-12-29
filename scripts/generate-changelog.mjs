@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { extractReleaseBody } from "./parse-changelog.mjs";
 
 const DEFAULT_HEADER = `# Changelog
 
@@ -31,6 +32,7 @@ function parseArgs(argv) {
     changelog: "CHANGELOG.md",
     notesFile: "",
     update: false,
+    preferExisting: false,
     cwd: process.cwd(),
   };
 
@@ -38,6 +40,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--update") {
       opts.update = true;
+      continue;
+    }
+    if (arg === "--prefer-existing") {
+      opts.preferExisting = true;
       continue;
     }
     const next = argv[i + 1];
@@ -156,13 +162,14 @@ function collectCommits(cwd, fromRef, toRef) {
     });
   }
 
-  const withoutAutoChangelog = parsed.filter(
-    (c) => !c.subject.toLowerCase().startsWith("docs(changelog):"),
-  );
-  if (withoutAutoChangelog.length > 1) {
-    return withoutAutoChangelog.filter((c) => c.subject !== "Initial commit");
+  const withoutAutomated = parsed.filter((c) => {
+    const lower = c.subject.toLowerCase();
+    return !lower.startsWith("docs(changelog):") && !lower.startsWith("chore(release):");
+  });
+  if (withoutAutomated.length > 1) {
+    return withoutAutomated.filter((c) => c.subject !== "Initial commit");
   }
-  return withoutAutoChangelog;
+  return withoutAutomated;
 }
 
 function classifyCommit(commit) {
@@ -240,7 +247,7 @@ function upsertChangelog(existingContent, tag, date, body) {
   const section = `## [${tag}] - ${date}\n\n${body.trimEnd()}\n`;
   const base = existingContent.trim() ? existingContent.replace(/\r\n/g, "\n") : DEFAULT_HEADER;
   const escapedTag = escapeRegExp(tag);
-  const existingRe = new RegExp(`^## \\[${escapedTag}\\][^\\n]*\\n[\\s\\S]*?(?=^## \\[|\\s*$)`, "m");
+  const existingRe = new RegExp(`^## \\[${escapedTag}\\][^\\n]*\\n[\\s\\S]*?(?=^## \\[|(?![\\s\\S]))`, "m");
 
   let next;
   if (existingRe.test(base)) {
@@ -262,6 +269,28 @@ function upsertChangelog(existingContent, tag, date, body) {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const cwd = path.resolve(opts.cwd);
+  const changelogPath = path.resolve(cwd, opts.changelog);
+  const existing = fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, "utf8") : "";
+
+  if (opts.preferExisting) {
+    const existingBody = extractReleaseBody(existing, opts.tag);
+    if (existingBody) {
+      const normalizedBody = `${existingBody}\n`;
+      if (opts.notesFile) {
+        const notesPath = path.resolve(cwd, opts.notesFile);
+        fs.mkdirSync(path.dirname(notesPath), { recursive: true });
+        fs.writeFileSync(notesPath, normalizedBody, "utf8");
+      }
+      if (opts.update) {
+        console.log(`Preserving existing ${opts.tag} section in ${opts.changelog}`);
+      }
+      if (!opts.notesFile && !opts.update) {
+        process.stdout.write(normalizedBody);
+      }
+      return;
+    }
+  }
+
   const fromRef = opts.from || resolvePreviousTag(cwd, opts.to, opts.tag);
   const date = resolveReleaseDate(cwd, opts.to, opts.date);
   const commits = collectCommits(cwd, fromRef, opts.to);
@@ -274,8 +303,6 @@ function main() {
   }
 
   if (opts.update) {
-    const changelogPath = path.resolve(cwd, opts.changelog);
-    const existing = fs.existsSync(changelogPath) ? fs.readFileSync(changelogPath, "utf8") : "";
     const updated = upsertChangelog(existing, opts.tag, date, body);
     fs.writeFileSync(changelogPath, updated, "utf8");
   }

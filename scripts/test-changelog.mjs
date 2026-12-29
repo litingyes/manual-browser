@@ -4,9 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { extractReleaseBody, parseChangelog } from "./parse-changelog.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GENERATOR = path.join(__dirname, "generate-changelog.mjs");
+const VERIFIER = path.join(__dirname, "verify-changelogs.mjs");
 
 function run(cmd, args, cwd, env = {}) {
   return execFileSync(cmd, args, {
@@ -121,6 +123,13 @@ try {
     "feat(mcp): expose mcp server",
     "2026-12-20T10:00:00Z",
   );
+  const v020ReleasePrepSha = commitFile(
+    tmpDir,
+    "Cargo.toml",
+    'version = "0.2.0"\n',
+    "chore(release): prepare v0.2.0",
+    "2026-12-21T10:00:00Z",
+  );
   commitFile(tmpDir, "h.txt", "8", "feat(future): post-release commit", "2026-12-25T10:00:00Z");
 
   run(
@@ -132,7 +141,7 @@ try {
       "--tag",
       "v0.2.0",
       "--to",
-      v020Sha,
+      v020ReleasePrepSha,
       "--repo",
       "litingyes/manual-browser",
       "--notes-file",
@@ -144,6 +153,7 @@ try {
 
   const notes020 = fs.readFileSync(path.join(tmpDir, "notes-020.md"), "utf8");
   assert.match(notes020, /\*\*mcp:\*\* expose mcp server/);
+  assert.ok(!notes020.includes("chore(release):"), "release prep commits must be skipped");
   assert.ok(!notes020.includes("post-release commit"), "--to must pin the exact released commit");
   assert.ok(!notes020.includes("add clean client"), "v0.2.0 notes must exclude v0.1.0 commits");
   assert.match(
@@ -152,12 +162,150 @@ try {
   );
 
   const changelogAfter020 = fs.readFileSync(path.join(tmpDir, "CHANGELOG.md"), "utf8");
-  const idx020 = changelogAfter020.indexOf("## [v0.2.0] - 2026-12-20");
+  const idx020 = changelogAfter020.indexOf("## [v0.2.0] - 2026-12-21");
   const idx010 = changelogAfter020.indexOf("## [v0.1.0] - 2026-12-08");
   assert.ok(idx020 >= 0 && idx010 > idx020, "v0.2.0 section must be prepended above v0.1.0");
   assert.match(changelogAfter020, /rename legacy flag/, "existing v0.1.0 section must remain intact");
 
-  console.log("All changelog generator tests passed.");
+  // --prefer-existing preserves curated release section (including summary blockquote).
+  const curatedEn = `# Changelog
+
+All notable changes are documented here.
+
+## [v0.2.0] - 2026-12-21
+
+> Curated highlight summary for v0.2.0.
+
+### Features
+
+- **mcp:** expose curated \`manual-browser mcp\` server ([${v020Sha.slice(0, 7)}](https://github.com/litingyes/manual-browser/commit/${v020Sha}))
+
+**Full Changelog**: https://github.com/litingyes/manual-browser/compare/v0.1.0...v0.2.0
+
+## [v0.1.0] - 2026-12-08
+
+### Features
+
+- **cdp:** add clean client ([${v010Sha.slice(0, 7)}](https://github.com/litingyes/manual-browser/commit/${v010Sha}))
+
+**Commits**: https://github.com/litingyes/manual-browser/commits/v0.1.0
+`;
+  fs.writeFileSync(path.join(tmpDir, "CHANGELOG.md"), curatedEn, "utf8");
+
+  run(
+    process.execPath,
+    [
+      GENERATOR,
+      "--cwd",
+      tmpDir,
+      "--tag",
+      "v0.2.0",
+      "--to",
+      v020ReleasePrepSha,
+      "--prefer-existing",
+      "--notes-file",
+      "notes-curated.md",
+      "--update",
+    ],
+    tmpDir,
+  );
+  const curatedNotes = fs.readFileSync(path.join(tmpDir, "notes-curated.md"), "utf8");
+  assert.match(curatedNotes, /> Curated highlight summary for v0\.2\.0\./);
+  assert.match(curatedNotes, /expose curated `manual-browser mcp` server/);
+  assert.equal(
+    fs.readFileSync(path.join(tmpDir, "CHANGELOG.md"), "utf8"),
+    curatedEn,
+    "--prefer-existing must not overwrite curated CHANGELOG.md",
+  );
+
+  // --prefer-existing falls back to git log when tag is absent.
+  run(
+    process.execPath,
+    [
+      GENERATOR,
+      "--cwd",
+      tmpDir,
+      "--tag",
+      "v0.3.0",
+      "--from",
+      v020ReleasePrepSha,
+      "--to",
+      "HEAD",
+      "--prefer-existing",
+      "--notes-file",
+      "notes-fallback.md",
+    ],
+    tmpDir,
+  );
+  const fallbackNotes = fs.readFileSync(path.join(tmpDir, "notes-fallback.md"), "utf8");
+  assert.match(fallbackNotes, /\*\*future:\*\* post-release commit/);
+
+  // parseChangelog handles both EN and ZH syntax (full-width colon, inline code, links, summary).
+  const parsedEn = parseChangelog(curatedEn, "en");
+  assert.equal(parsedEn.releases.length, 2);
+  assert.equal(parsedEn.releases[0].summary, "Curated highlight summary for v0.2.0.");
+  assert.ok(Array.isArray(parsedEn.releases[0].summaryTokens));
+  assert.equal(parsedEn.releases[0].summaryTokens[0].value, "Curated highlight summary for v0.2.0.");
+  assert.equal(parsedEn.releases[0].counts.feat, 1);
+  assert.equal(parsedEn.releases[0].sections[0].items[0].scope, "mcp");
+  assert.equal(parsedEn.releases[0].sections[0].items[0].commit.short, v020Sha.slice(0, 7));
+  assert.ok(
+    parsedEn.releases[0].sections[0].items[0].tokens.some(
+      (t) => t.type === "code" && t.value === "manual-browser mcp",
+    ),
+  );
+  assert.equal(parsedEn.releases[0].compareType, "compare");
+  assert.equal(parsedEn.releases[1].compareType, "commits");
+  assert.equal(extractReleaseBody(curatedEn, "v0.9.9"), null);
+
+  const curatedZh = `# 更新日志
+
+记录所有重要变更。
+
+## [v0.2.0] - 2026-12-21
+
+> v0.2.0 精选摘要。
+
+### 新功能
+
+- **mcp：** 新增 \`manual-browser mcp\` 服务 ([${v020Sha.slice(0, 7)}](https://github.com/litingyes/manual-browser/commit/${v020Sha}))
+
+**完整变更对比**：https://github.com/litingyes/manual-browser/compare/v0.1.0...v0.2.0
+
+## [v0.1.0] - 2026-12-08
+
+### 新功能
+
+- **cdp：** 新增洁净客户端 ([${v010Sha.slice(0, 7)}](https://github.com/litingyes/manual-browser/commit/${v010Sha}))
+
+**提交记录**：https://github.com/litingyes/manual-browser/commits/v0.1.0
+`;
+  const parsedZh = parseChangelog(curatedZh, "zh");
+  assert.equal(parsedZh.releases.length, 2);
+  assert.equal(parsedZh.releases[0].sections[0].kind, "feat");
+  assert.equal(parsedZh.releases[0].sections[0].items[0].scope, "mcp");
+  assert.equal(parsedZh.releases[0].compareType, "compare");
+  assert.equal(parsedZh.releases[1].compareType, "commits");
+
+  // verify-changelogs passes when EN and ZH match.
+  fs.writeFileSync(path.join(tmpDir, "CHANGELOG.zh-CN.md"), curatedZh, "utf8");
+  run(process.execPath, [VERIFIER, "--cwd", tmpDir, "--tag", "v0.2.0"], tmpDir);
+
+  // verify-changelogs fails when --tag is not latest.
+  assert.throws(
+    () => run(process.execPath, [VERIFIER, "--cwd", tmpDir, "--tag", "v0.9.0"], tmpDir),
+    /Command failed/,
+  );
+
+  // verify-changelogs fails when ZH is missing a release.
+  const incompleteZh = curatedZh.slice(curatedZh.indexOf("## [v0.1.0]") - 0);
+  fs.writeFileSync(path.join(tmpDir, "CHANGELOG.zh-CN.md"), `# 更新日志\n\n${incompleteZh}`, "utf8");
+  assert.throws(
+    () => run(process.execPath, [VERIFIER, "--cwd", tmpDir], tmpDir),
+    /Command failed/,
+  );
+
+  console.log("All changelog generator, parser, and verifier tests passed.");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

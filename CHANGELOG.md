@@ -4,7 +4,11 @@ All notable changes to `manual-browser` are documented in this file.
 
 This file is updated automatically by the release workflow when a `v*` tag is published.
 
+[简体中文](./CHANGELOG.zh-CN.md)
+
 ## [v0.1.0] - 2026-12-29
+
+> Initial release of `manual-browser`: clean zero-`Runtime` CDP client, persistent human-paced daemon, OOPIF-aware AX snapshots, CLI with embedded agent skills, and multi-platform npm/crates.io packaging.
 
 ### Features
 

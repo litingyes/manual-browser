@@ -6,6 +6,7 @@ on:
       - release
     paths:
       - "CHANGELOG.md"
+      - "CHANGELOG.zh-CN.md"
       - "docs/**"
       - "package.json"
       - "pnpm-lock.yaml"

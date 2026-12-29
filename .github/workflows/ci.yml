@@ -43,7 +43,7 @@ jobs:
         run: |
           pkg_files="$(cargo package --list)"
           echo "$pkg_files"
-          if echo "$pkg_files" | grep -qE '^(docs/|packages/|node_modules/|\.github/|\.superpowers/)'; then
+          if echo "$pkg_files" | grep -qE '^(docs/|packages/|node_modules/|\.github/|\.superpowers/|\.agents/)'; then
             echo "Unexpected files found in cargo package --list" >&2
             exit 1
           fi
@@ -53,6 +53,9 @@ jobs:
 
       - name: Test changelog generator
         run: node scripts/test-changelog.mjs
+
+      - name: Verify bilingual changelogs
+        run: node scripts/verify-changelogs.mjs
 
       - name: Ensure no superpowers artifacts are tracked
         run: |
