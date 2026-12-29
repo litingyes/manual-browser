@@ -353,6 +353,8 @@ pub async fn capture_snapshot(
         &oopif_frame_ids,
         &mut same_origin_ids,
     );
+    let mut same_origin_children: HashMap<String, SessionAxTree> = HashMap::new();
+    let mut same_origin_by_owner: HashMap<(String, i64), String> = HashMap::new();
     for child_fid in same_origin_ids {
         if has_nodes_for_frame(&main_ax, &child_fid) {
             continue;
@@ -360,10 +362,18 @@ pub async fn capture_snapshot(
         if let Ok(raw) = cdp.ax_get_full_tree(main_sid, Some(&child_fid), None).await {
             let child_tree = parse_session_ax_tree(main_sid, &child_fid, &raw);
             if !child_tree.nodes.is_empty() {
-                main_ax.same_origin_children.insert(child_fid, child_tree);
+                if let Ok(owner_res) = cdp.dom_get_frame_owner(main_sid, &child_fid).await {
+                    if let Some(owner_bid) = owner_res.get("backendNodeId").and_then(Value::as_i64)
+                    {
+                        same_origin_by_owner
+                            .insert((main_sid.to_string(), owner_bid), child_fid.clone());
+                    }
+                }
+                same_origin_children.insert(child_fid, child_tree);
             }
         }
     }
+    main_ax.same_origin_children = same_origin_children.clone();
 
     // Resolve OOPIF transforms and fetch each attached child OOPIF AX tree.
     let mut prepared_oopifs: Vec<PreparedChildOopif> = Vec::with_capacity(oopif_sessions.len());
@@ -416,8 +426,10 @@ pub async fn capture_snapshot(
 
     // Collect interactive nodes (for box model batching) + readable text words in unified document order.
     let mut visited_oopifs: HashSet<usize> = HashSet::new();
+    let mut visiting_nodes: HashSet<(String, String, String)> = HashSet::new();
     let mut drafts: Vec<RefEntryDraft> = Vec::new();
     let mut key_to_draft_idx: HashMap<RefKey, usize> = HashMap::new();
+    let mut ref_slots: Vec<(usize, usize)> = Vec::new();
     let mut readable_text = String::new();
     let mut lines: Vec<String> = Vec::new();
 
@@ -427,6 +439,8 @@ pub async fn capture_snapshot(
         prepared_oopifs: &prepared_oopifs,
         oopifs_by_parent_owner: &oopifs_by_parent_owner,
         oopifs_by_parent: &oopifs_by_parent,
+        same_origin_children: &same_origin_children,
+        same_origin_by_owner: &same_origin_by_owner,
     };
 
     let mut visited_same_origin: HashSet<String> = HashSet::new();
@@ -436,13 +450,15 @@ pub async fn capture_snapshot(
         0,
         &mut visited_oopifs,
         &mut visited_same_origin,
+        &mut visiting_nodes,
         &mut drafts,
         &mut key_to_draft_idx,
+        &mut ref_slots,
         &mut readable_text,
         &mut lines,
     );
 
-    // Build placeholder lines with stable ref IDs by committing drafts after batching boxes.
+    // Batch `DOM.getBoxModel` lookups before committing stable ref IDs.
     let box_results = stream::iter(drafts.iter().enumerate())
         .map(|(idx, draft)| {
             let cdp = cdp.clone();
@@ -472,19 +488,14 @@ pub async fn capture_snapshot(
     }
 
     let committed = store.commit_entries(drafts);
-    // Replace temporary `{{REF:idx}}` tokens with final `@eN` IDs.
-    let mut resolved_lines = Vec::with_capacity(lines.len());
-    for mut line in lines {
-        for (idx, entry) in committed.iter().enumerate() {
-            let token = format!("{{{{REF:{idx}}}}}");
-            if line.contains(&token) {
-                line = line.replace(&token, &entry.ref_id);
-            }
+    // Append final `@eN` suffixes directly in O(refs) without scanning element text.
+    for (line_idx, draft_idx) in ref_slots {
+        if let (Some(line), Some(entry)) = (lines.get_mut(line_idx), committed.get(draft_idx)) {
+            line.push_str(&format!(" [{}]", entry.ref_id));
         }
-        resolved_lines.push(line);
     }
 
-    let full_text = resolved_lines.join("\n");
+    let full_text = lines.join("\n");
     let readable_words = count_readable_words(&readable_text);
     let (text, is_delta) = if opts.delta {
         if let Some(prev) = store.last_text() {
@@ -515,6 +526,8 @@ struct BuildContext<'a> {
     prepared_oopifs: &'a [PreparedChildOopif],
     oopifs_by_parent_owner: &'a HashMap<(String, i64), usize>,
     oopifs_by_parent: &'a HashMap<String, Vec<usize>>,
+    same_origin_children: &'a HashMap<String, SessionAxTree>,
+    same_origin_by_owner: &'a HashMap<(String, i64), String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -524,8 +537,10 @@ fn render_session_tree(
     depth: usize,
     visited_oopifs: &mut HashSet<usize>,
     visited_same_origin: &mut HashSet<String>,
+    visiting_nodes: &mut HashSet<(String, String, String)>,
     drafts: &mut Vec<RefEntryDraft>,
     key_to_draft_idx: &mut HashMap<RefKey, usize>,
+    ref_slots: &mut Vec<(usize, usize)>,
     readable_text: &mut String,
     lines: &mut Vec<String>,
 ) {
@@ -538,8 +553,10 @@ fn render_session_tree(
             depth,
             visited_oopifs,
             visited_same_origin,
+            visiting_nodes,
             drafts,
             key_to_draft_idx,
+            ref_slots,
             readable_text,
             lines,
         );
@@ -562,8 +579,10 @@ fn render_session_tree(
                     depth + 1,
                     visited_oopifs,
                     visited_same_origin,
+                    visiting_nodes,
                     drafts,
                     key_to_draft_idx,
+                    ref_slots,
                     readable_text,
                     lines,
                 );
@@ -587,8 +606,10 @@ fn render_session_tree(
                     depth + 1,
                     visited_oopifs,
                     visited_same_origin,
+                    visiting_nodes,
                     drafts,
                     key_to_draft_idx,
+                    ref_slots,
                     readable_text,
                     lines,
                 );
@@ -606,8 +627,10 @@ fn render_ax_node(
     depth: usize,
     visited_oopifs: &mut HashSet<usize>,
     visited_same_origin: &mut HashSet<String>,
+    visiting_nodes: &mut HashSet<(String, String, String)>,
     drafts: &mut Vec<RefEntryDraft>,
     key_to_draft_idx: &mut HashMap<RefKey, usize>,
+    ref_slots: &mut Vec<(usize, usize)>,
     readable_text: &mut String,
     lines: &mut Vec<String>,
 ) {
@@ -619,12 +642,40 @@ fn render_ax_node(
     let Some(node) = ax_tree.nodes.get(node_id) else {
         return;
     };
+    let visit_key = (
+        ax_tree.session_id.clone(),
+        ax_tree.default_frame_id.clone(),
+        node_id.to_string(),
+    );
+    if !visiting_nodes.insert(visit_key.clone()) {
+        return;
+    }
+
     if node.ignored {
+        for cid in &node.child_ids {
+            render_ax_node(
+                ctx,
+                ax_tree,
+                cid,
+                parent_name,
+                depth,
+                visited_oopifs,
+                visited_same_origin,
+                visiting_nodes,
+                drafts,
+                key_to_draft_idx,
+                ref_slots,
+                readable_text,
+                lines,
+            );
+        }
+        visiting_nodes.remove(&visit_key);
         return;
     }
 
     let role_lower = node.role.to_ascii_lowercase();
     if role_lower == "inlinetextbox" {
+        visiting_nodes.remove(&visit_key);
         return;
     }
 
@@ -662,12 +713,44 @@ fn render_ax_node(
                     depth + 1,
                     visited_oopifs,
                     visited_same_origin,
+                    visiting_nodes,
                     drafts,
                     key_to_draft_idx,
+                    ref_slots,
                     readable_text,
                     lines,
                 );
+                visiting_nodes.remove(&visit_key);
                 return;
+            }
+        }
+        let matched_same_origin = node.backend_dom_node_id.and_then(|bid| {
+            ctx.same_origin_by_owner
+                .get(&(ax_tree.session_id.clone(), bid))
+        });
+        if let Some(child_fid) = matched_same_origin {
+            if let Some(child_tree) = ctx.same_origin_children.get(child_fid) {
+                if visited_same_origin.insert(child_fid.clone()) {
+                    lines.push(format!(
+                        "{indent}- [iframe frame=\"{}\"]",
+                        escape_attr(child_fid)
+                    ));
+                    render_session_tree(
+                        ctx,
+                        child_tree,
+                        depth + 1,
+                        visited_oopifs,
+                        visited_same_origin,
+                        visiting_nodes,
+                        drafts,
+                        key_to_draft_idx,
+                        ref_slots,
+                        readable_text,
+                        lines,
+                    );
+                    visiting_nodes.remove(&visit_key);
+                    return;
+                }
             }
         }
         let iframe_label = if node.name.is_empty() {
@@ -686,15 +769,17 @@ fn render_ax_node(
                 depth + 1,
                 visited_oopifs,
                 visited_same_origin,
+                visiting_nodes,
                 drafts,
                 key_to_draft_idx,
+                ref_slots,
                 readable_text,
                 lines,
             );
         }
         if let Some(ref fid) = node.frame_id {
             if fid != &ax_tree.default_frame_id {
-                if let Some(child_tree) = ax_tree.same_origin_children.get(fid) {
+                if let Some(child_tree) = ctx.same_origin_children.get(fid) {
                     if visited_same_origin.insert(fid.clone()) {
                         render_session_tree(
                             ctx,
@@ -702,8 +787,10 @@ fn render_ax_node(
                             depth + 1,
                             visited_oopifs,
                             visited_same_origin,
+                            visiting_nodes,
                             drafts,
                             key_to_draft_idx,
+                            ref_slots,
                             readable_text,
                             lines,
                         );
@@ -714,6 +801,7 @@ fn render_ax_node(
         if ctx.interactive_only && lines.len() == before_len + 1 {
             lines.pop();
         }
+        visiting_nodes.remove(&visit_key);
         return;
     }
 
@@ -729,6 +817,8 @@ fn render_ax_node(
                 line.push_str(&format!(" value=\"{}\"", escape_attr(val)));
             }
         }
+        let line_idx = lines.len();
+        lines.push(line);
         if let Some(bid) = node.backend_dom_node_id {
             let key = RefKey {
                 session_id: ax_tree.session_id.clone(),
@@ -753,9 +843,8 @@ fn render_ax_node(
                 });
                 idx
             };
-            line.push_str(&format!(" [{{{{REF:{draft_idx}}}}}]"));
+            ref_slots.push((line_idx, draft_idx));
         }
-        lines.push(line);
         let child_parent_name = if node.name.is_empty() {
             None
         } else {
@@ -770,12 +859,15 @@ fn render_ax_node(
                 depth + 1,
                 visited_oopifs,
                 visited_same_origin,
+                visiting_nodes,
                 drafts,
                 key_to_draft_idx,
+                ref_slots,
                 readable_text,
                 lines,
             );
         }
+        visiting_nodes.remove(&visit_key);
         return;
     }
 
@@ -789,12 +881,15 @@ fn render_ax_node(
                 depth,
                 visited_oopifs,
                 visited_same_origin,
+                visiting_nodes,
                 drafts,
                 key_to_draft_idx,
+                ref_slots,
                 readable_text,
                 lines,
             );
         }
+        visiting_nodes.remove(&visit_key);
         return;
     }
 
@@ -806,6 +901,7 @@ fn render_ax_node(
                 lines.push(format!("{indent}- text \"{}\"", escape_attr(trimmed)));
             }
         }
+        visiting_nodes.remove(&visit_key);
         return;
     }
 
@@ -834,8 +930,10 @@ fn render_ax_node(
                 depth + 1,
                 visited_oopifs,
                 visited_same_origin,
+                visiting_nodes,
                 drafts,
                 key_to_draft_idx,
+                ref_slots,
                 readable_text,
                 lines,
             );
@@ -850,13 +948,16 @@ fn render_ax_node(
                 depth,
                 visited_oopifs,
                 visited_same_origin,
+                visiting_nodes,
                 drafts,
                 key_to_draft_idx,
+                ref_slots,
                 readable_text,
                 lines,
             );
         }
     }
+    visiting_nodes.remove(&visit_key);
 }
 
 pub(crate) fn is_interactive_role(role_lower: &str) -> bool {

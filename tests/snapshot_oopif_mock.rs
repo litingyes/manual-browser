@@ -818,3 +818,384 @@ async fn test_guard_suppress_typos_for_password_and_email() {
         .unwrap();
     assert!(!user.suppress_typos, "text field should allow typos");
 }
+
+#[tokio::test]
+async fn test_ignored_ax_wrapper_preserves_descendants() {
+    let server = MockCdpServer::start(|call| match call.method.as_str() {
+        "Page.getNavigationHistory" => Ok(nav_history_json("https://example.com/", "Ignored")),
+        "Page.getFrameTree" => Ok(json!({
+            "frameTree": {
+                "frame": { "id": "frame-main", "url": "https://example.com/" },
+                "childFrames": []
+            }
+        })),
+        "Page.getLayoutMetrics" => Ok(layout_metrics_json()),
+        "Accessibility.getFullAXTree" => Ok(json!({
+            "nodes": [
+                {
+                    "nodeId": "1",
+                    "role": { "value": "RootWebArea" },
+                    "childIds": ["2"]
+                },
+                {
+                    "nodeId": "2",
+                    "ignored": true,
+                    "role": { "value": "none" },
+                    "name": { "value": "IGNORED_NAME_MUST_NOT_APPEAR" },
+                    "childIds": ["3", "4"]
+                },
+                {
+                    "nodeId": "3",
+                    "role": { "value": "button" },
+                    "name": { "value": "Hidden Wrapper Button" },
+                    "backendDOMNodeId": 12,
+                    "childIds": []
+                },
+                {
+                    "nodeId": "4",
+                    "role": { "value": "StaticText" },
+                    "name": { "value": "visible copy" },
+                    "childIds": []
+                }
+            ]
+        })),
+        "DOM.getBoxModel" => Ok(json!({
+            "model": { "content": [20.0, 20.0, 120.0, 20.0, 120.0, 50.0, 20.0, 50.0] }
+        })),
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    let mut store = SnapshotStore::new();
+    let res = capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+
+    assert!(!res.text.contains("IGNORED_NAME_MUST_NOT_APPEAR"));
+    assert!(
+        res.text.contains("button \"Hidden Wrapper Button\" [@e1]"),
+        "button inside ignored wrapper must survive:\n{}",
+        res.text
+    );
+    assert_eq!(store.entries().len(), 1);
+    assert_eq!(res.readable_words, 2);
+}
+
+#[tokio::test]
+async fn test_guard_scrollable_oopif_clipped_scrolls_into_view() {
+    let scrolled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let scrolled_handler = Arc::clone(&scrolled);
+
+    let server = MockCdpServer::start(move |call| match (call.session_id.as_deref(), call.method.as_str()) {
+        (Some("sess-main"), "Page.getNavigationHistory") => {
+            Ok(nav_history_json("https://shop.example/pay", "Checkout"))
+        }
+        (Some("sess-main"), "Page.getFrameTree") => Ok(json!({
+            "frameTree": {
+                "frame": { "id": "frame-main", "url": "https://shop.example/pay" },
+                "childFrames": []
+            }
+        })),
+        (Some("sess-main"), "Page.getLayoutMetrics") => Ok(layout_metrics_json()),
+        (Some("sess-main"), "Accessibility.getFullAXTree") => Ok(json!({
+            "nodes": [
+                {
+                    "nodeId": "m1",
+                    "role": { "value": "RootWebArea" },
+                    "childIds": ["m2"]
+                },
+                {
+                    "nodeId": "m2",
+                    "role": { "value": "Iframe" },
+                    "backendDOMNodeId": 500,
+                    "childIds": []
+                }
+            ]
+        })),
+        (Some("sess-main"), "DOM.getFrameOwner") => Ok(json!({ "backendNodeId": 500 })),
+        (Some("sess-main"), "DOM.getBoxModel") => Ok(json!({
+            "model": { "content": [100.0, 200.0, 400.0, 200.0, 400.0, 500.0, 100.0, 500.0] }
+        })),
+        (Some("sess-main"), "DOM.getNodeForLocation") => Ok(json!({ "backendNodeId": 500 })),
+        (Some("sess-child"), "Accessibility.getFullAXTree") => Ok(json!({
+            "nodes": [
+                {
+                    "nodeId": "c1",
+                    "role": { "value": "RootWebArea" },
+                    "childIds": ["c2"]
+                },
+                {
+                    "nodeId": "c2",
+                    "role": { "value": "button" },
+                    "name": { "value": "Scroll Me" },
+                    "backendDOMNodeId": 42,
+                    "childIds": []
+                }
+            ]
+        })),
+        (Some("sess-child"), "DOM.scrollIntoViewIfNeeded") => {
+            scrolled_handler.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({}))
+        }
+        (Some("sess-child"), "DOM.getBoxModel") => {
+            if scrolled_handler.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(json!({
+                    "model": { "content": [20.0, 40.0, 100.0, 40.0, 100.0, 70.0, 20.0, 70.0] }
+                }))
+            } else {
+                // Initially clipped below the 300x300 iframe content box.
+                Ok(json!({
+                    "model": { "content": [20.0, 350.0, 100.0, 350.0, 100.0, 380.0, 20.0, 380.0] }
+                }))
+            }
+        }
+        (Some("sess-child"), "DOM.getNodeForLocation") => Ok(json!({ "backendNodeId": 42 })),
+        (Some("sess-child"), "DOM.describeNode") => Ok(json!({
+            "node": { "nodeId": 42, "backendNodeId": 42, "nodeName": "BUTTON", "localName": "button", "attributes": [] }
+        })),
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = make_tree_with_oopif();
+    let mut store = SnapshotStore::new();
+    capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+
+    let btn_ref = store.entries()[0].ref_id.clone();
+    let mut human = HumanEngine::new(PacePreset::Brisk, 3);
+    let driver = CdpInputDriver::new(cdp.clone(), "sess-main");
+
+    let guarded = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &btn_ref)
+        .await
+        .unwrap();
+    assert!(scrolled.load(std::sync::atomic::Ordering::SeqCst));
+    assert!((guarded.box_rect.x - 120.0).abs() < 1e-6);
+    assert!((guarded.box_rect.y - 240.0).abs() < 1e-6);
+    assert!((guarded.box_rect.width - 80.0).abs() < 1e-6);
+    assert!((guarded.box_rect.height - 30.0).abs() < 1e-6);
+
+    let calls = server.calls().await;
+    assert!(calls.iter().any(|c| {
+        c.session_id.as_deref() == Some("sess-child") && c.method == "DOM.scrollIntoViewIfNeeded"
+    }));
+}
+
+#[tokio::test]
+async fn test_guard_stale_ref_on_main_nav_generation_change() {
+    let server = MockCdpServer::start(|call| match call.method.as_str() {
+        "Page.getNavigationHistory" => Ok(nav_history_json("https://example.com/a", "A")),
+        "Page.getFrameTree" => Ok(json!({
+            "frameTree": {
+                "frame": { "id": "frame-main", "url": "https://example.com/a" },
+                "childFrames": []
+            }
+        })),
+        "Page.getLayoutMetrics" => Ok(layout_metrics_json()),
+        "Accessibility.getFullAXTree" => Ok(json!({
+            "nodes": [
+                { "nodeId": "1", "role": { "value": "RootWebArea" }, "childIds": ["2"] },
+                { "nodeId": "2", "role": { "value": "button" }, "name": { "value": "Go" }, "backendDOMNodeId": 10, "childIds": [] }
+            ]
+        })),
+        "DOM.getBoxModel" => Ok(json!({
+            "model": { "content": [40.0, 220.0, 140.0, 220.0, 140.0, 260.0, 40.0, 260.0] }
+        })),
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let mut tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    let mut store = SnapshotStore::new();
+    capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+    let btn_ref = store.entries()[0].ref_id.clone();
+
+    // Simulate cross-origin main-frame navigation in the same attached session.
+    tree.apply_event(&manual_browser::cdp::CdpEvent {
+        method: "Page.frameNavigated".to_string(),
+        session_id: Some("sess-main".to_string()),
+        params: json!({
+            "frame": { "id": "frame-main-2", "url": "https://other.example/" }
+        }),
+    });
+    assert_eq!(tree.main_nav_generation(), 1);
+
+    let mut human = HumanEngine::new(PacePreset::Brisk, 5);
+    let driver = CdpInputDriver::new(cdp.clone(), "sess-main");
+    let err = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &btn_ref)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::StaleRef);
+}
+
+#[tokio::test]
+async fn test_guard_session_gone_in_descendant_check_returns_stale_ref() {
+    let server = MockCdpServer::start(|call| match call.method.as_str() {
+        "Page.getNavigationHistory" => Ok(nav_history_json("https://example.com/", "Home")),
+        "Page.getFrameTree" => Ok(json!({
+            "frameTree": {
+                "frame": { "id": "frame-main", "url": "https://example.com/" },
+                "childFrames": []
+            }
+        })),
+        "Page.getLayoutMetrics" => Ok(layout_metrics_json()),
+        "Accessibility.getFullAXTree" => Ok(json!({
+            "nodes": [
+                { "nodeId": "1", "role": { "value": "RootWebArea" }, "childIds": ["2"] },
+                { "nodeId": "2", "role": { "value": "button" }, "name": { "value": "Submit" }, "backendDOMNodeId": 10, "childIds": [] }
+            ]
+        })),
+        "DOM.getBoxModel" => Ok(json!({
+            "model": { "content": [40.0, 220.0, 140.0, 220.0, 140.0, 260.0, 40.0, 260.0] }
+        })),
+        "DOM.getNodeForLocation" => Ok(json!({ "backendNodeId": 99 })),
+        "DOM.describeNode" => Err((-32001, "Session with given id not found.".to_string())),
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    let mut store = SnapshotStore::new();
+    capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+    let btn_ref = store.entries()[0].ref_id.clone();
+
+    let mut human = HumanEngine::new(PacePreset::Brisk, 11);
+    let driver = CdpInputDriver::new(cdp.clone(), "sess-main");
+    let err = resolve_and_guard_target(&cdp, &tree, &store, &mut human, &driver, &btn_ref)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::StaleRef);
+}
+
+#[tokio::test]
+async fn test_literal_ref_placeholder_text_not_corrupted() {
+    let server = MockCdpServer::start(|call| match call.method.as_str() {
+        "Page.getNavigationHistory" => Ok(nav_history_json("https://example.com/", "Literal")),
+        "Page.getFrameTree" => Ok(json!({
+            "frameTree": {
+                "frame": { "id": "frame-main", "url": "https://example.com/" },
+                "childFrames": []
+            }
+        })),
+        "Page.getLayoutMetrics" => Ok(layout_metrics_json()),
+        "Accessibility.getFullAXTree" => Ok(json!({
+            "nodes": [
+                { "nodeId": "1", "role": { "value": "RootWebArea" }, "childIds": ["2", "3"] },
+                { "nodeId": "2", "role": { "value": "button" }, "name": { "value": "Click {{REF:0}} now" }, "backendDOMNodeId": 10, "childIds": [] },
+                { "nodeId": "3", "role": { "value": "button" }, "name": { "value": "Next" }, "backendDOMNodeId": 11, "childIds": [] }
+            ]
+        })),
+        "DOM.getBoxModel" => Ok(json!({
+            "model": { "content": [20.0, 20.0, 120.0, 20.0, 120.0, 50.0, 20.0, 50.0] }
+        })),
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    let mut store = SnapshotStore::new();
+    let res = capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+
+    let lines: Vec<&str> = res.text.lines().collect();
+    assert_eq!(lines[0], "- button \"Click {{REF:0}} now\" [@e1]");
+    assert_eq!(lines[1], "- button \"Next\" [@e2]");
+}
+
+#[tokio::test]
+async fn test_same_origin_subframe_spliced_in_dom_order() {
+    let server = MockCdpServer::start(|call| match call.method.as_str() {
+        "Page.getNavigationHistory" => Ok(nav_history_json("https://example.com/", "SameOrigin")),
+        "Page.getFrameTree" => Ok(json!({
+            "frameTree": {
+                "frame": { "id": "frame-main", "url": "https://example.com/" },
+                "childFrames": [{
+                    "frame": { "id": "frame-same", "url": "https://example.com/inline" },
+                    "childFrames": []
+                }]
+            }
+        })),
+        "Page.getLayoutMetrics" => Ok(layout_metrics_json()),
+        "DOM.getFrameOwner" => {
+            if call.params.get("frameId").and_then(Value::as_str) == Some("frame-same") {
+                Ok(json!({ "backendNodeId": 300 }))
+            } else {
+                Err((-32000, "unknown frame".to_string()))
+            }
+        }
+        "Accessibility.getFullAXTree" => {
+            let fid = call.params.get("frameId").and_then(Value::as_str);
+            if fid == Some("frame-same") {
+                Ok(json!({
+                    "nodes": [
+                        { "nodeId": "s1", "role": { "value": "RootWebArea" }, "childIds": ["s2"] },
+                        { "nodeId": "s2", "role": { "value": "button" }, "name": { "value": "Inner Button" }, "backendDOMNodeId": 401, "childIds": [] }
+                    ]
+                }))
+            } else {
+                Ok(json!({
+                    "nodes": [
+                        { "nodeId": "m1", "role": { "value": "RootWebArea" }, "frameId": "frame-main", "childIds": ["m2", "m3", "m4"] },
+                        { "nodeId": "m2", "role": { "value": "heading" }, "name": { "value": "Top" }, "frameId": "frame-main", "childIds": [] },
+                        // In real Chrome, the Iframe AX node carries the parent frameId, not child frameId.
+                        { "nodeId": "m3", "role": { "value": "Iframe" }, "name": { "value": "InlineFrame" }, "frameId": "frame-main", "backendDOMNodeId": 300, "childIds": [] },
+                        { "nodeId": "m4", "role": { "value": "button" }, "name": { "value": "Bottom" }, "frameId": "frame-main", "backendDOMNodeId": 301, "childIds": [] }
+                    ]
+                }))
+            }
+        }
+        "DOM.getBoxModel" => Ok(json!({
+            "model": { "content": [20.0, 20.0, 120.0, 20.0, 120.0, 50.0, 20.0, 50.0] }
+        })),
+        _ => Ok(json!({})),
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    let mut store = SnapshotStore::new();
+    let res = capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+
+    let top_pos = res.text.find("heading \"Top\"").expect("missing Top");
+    let iframe_pos = res
+        .text
+        .find("[iframe frame=\"frame-same\"]")
+        .expect("missing same-origin iframe");
+    let inner_pos = res
+        .text
+        .find("button \"Inner Button\"")
+        .expect("missing Inner Button");
+    let bottom_pos = res.text.find("button \"Bottom\"").expect("missing Bottom");
+
+    assert!(
+        top_pos < iframe_pos && iframe_pos < inner_pos && inner_pos < bottom_pos,
+        "expected same-origin iframe spliced inline in DOM order:\n{}",
+        res.text
+    );
+}

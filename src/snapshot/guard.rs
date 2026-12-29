@@ -51,6 +51,20 @@ pub async fn resolve_and_guard_target(
         .with_hint("Run `manual-browser tab new` or switch to another owned tab."));
     }
 
+    if frame_tree.main_nav_generation() != store.last_nav_generation() {
+        return Err(AppError::new(
+            ErrorCode::StaleRef,
+            format!(
+                "ref {ref_id} belongs to an older navigation generation ({} != {})",
+                store.last_nav_generation(),
+                frame_tree.main_nav_generation()
+            ),
+        )
+        .with_hint(
+            "Main frame navigated since the last snapshot; re-run `manual-browser snapshot`.",
+        ));
+    }
+
     if !frame_tree.has_session(&entry.key.session_id) {
         return Err(AppError::new(
             ErrorCode::StaleRef,
@@ -74,12 +88,30 @@ pub async fn resolve_and_guard_target(
 
     human.ensure_cursor_initialized(vw, vh);
 
+    let mut used_scroll_into_view = false;
     let (mut transform, mut iframe_visible) =
-        query_target_box(cdp, frame_tree, &entry, ref_id).await?;
+        match query_target_box(cdp, frame_tree, &entry, ref_id).await? {
+            BoxQuery::Visible(tr, rect) => (tr, rect),
+            BoxQuery::ClippedByIframe => {
+                used_scroll_into_view = true;
+                scroll_into_view_or_stale(cdp, &entry, ref_id).await?;
+                match query_target_box(cdp, frame_tree, &entry, ref_id).await? {
+                    BoxQuery::Visible(tr, rect) => (tr, rect),
+                    BoxQuery::ClippedByIframe => {
+                        return Err(AppError::new(
+                        ErrorCode::StaleRef,
+                        format!(
+                            "ref {ref_id} is clipped outside its ancestor iframe after scrolling"
+                        ),
+                    )
+                    .with_hint("Re-run `manual-browser snapshot` to refresh refs."));
+                    }
+                }
+            }
+        };
 
     // Scroll into the [20%, 75%] vertical reading band if needed.
     let mut stalled_bursts = 0usize;
-    let mut used_scroll_into_view = false;
     for _ in 0..MAX_SCROLL_BURSTS {
         let cx = iframe_visible.x + iframe_visible.width * 0.5;
         let cy = iframe_visible.y + iframe_visible.height * 0.5;
@@ -103,7 +135,35 @@ pub async fn resolve_and_guard_target(
         let prev_center = (cx, cy);
         human.scroll_pulsed(driver, dx, dy).await?;
 
-        let (next_transform, next_box) = query_target_box(cdp, frame_tree, &entry, ref_id).await?;
+        let (next_transform, next_box) = match query_target_box(cdp, frame_tree, &entry, ref_id)
+            .await?
+        {
+            BoxQuery::Visible(tr, rect) => (tr, rect),
+            BoxQuery::ClippedByIframe => {
+                if !used_scroll_into_view {
+                    used_scroll_into_view = true;
+                    scroll_into_view_or_stale(cdp, &entry, ref_id).await?;
+                    match query_target_box(cdp, frame_tree, &entry, ref_id).await? {
+                        BoxQuery::Visible(tr, rect) => (tr, rect),
+                        BoxQuery::ClippedByIframe => {
+                            return Err(AppError::new(
+                                ErrorCode::StaleRef,
+                                format!("ref {ref_id} is clipped outside its ancestor iframe after scrolling"),
+                            )
+                            .with_hint("Re-run `manual-browser snapshot` to refresh refs."));
+                        }
+                    }
+                } else {
+                    return Err(AppError::new(
+                        ErrorCode::StaleRef,
+                        format!(
+                            "ref {ref_id} is clipped outside its ancestor iframe or has zero area"
+                        ),
+                    )
+                    .with_hint("Re-run `manual-browser snapshot` to refresh refs."));
+                }
+            }
+        };
         let next_cx = next_box.x + next_box.width * 0.5;
         let next_cy = next_box.y + next_box.height * 0.5;
         let moved = (next_cx - prev_center.0).hypot(next_cy - prev_center.1);
@@ -114,20 +174,21 @@ pub async fn resolve_and_guard_target(
             stalled_bursts += 1;
             if stalled_bursts >= SCROLL_FALLBACK_STALL_BURSTS && !used_scroll_into_view {
                 used_scroll_into_view = true;
-                cdp.dom_scroll_into_view_if_needed(
-                    &entry.key.session_id,
-                    entry.key.backend_dom_node_id,
+                scroll_into_view_or_stale(cdp, &entry, ref_id).await?;
+                let (after_transform, after_box) = match query_target_box(
+                    cdp, frame_tree, &entry, ref_id,
                 )
-                .await
-                .map_err(|e| {
-                    AppError::new(
-                        ErrorCode::StaleRef,
-                        format!("failed to scroll ref {ref_id} into view: {}", e.message),
-                    )
-                    .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
-                })?;
-                let (after_transform, after_box) =
-                    query_target_box(cdp, frame_tree, &entry, ref_id).await?;
+                .await?
+                {
+                    BoxQuery::Visible(tr, rect) => (tr, rect),
+                    BoxQuery::ClippedByIframe => {
+                        return Err(AppError::new(
+                                ErrorCode::StaleRef,
+                                format!("ref {ref_id} is clipped outside its ancestor iframe after scrolling"),
+                            )
+                            .with_hint("Re-run `manual-browser snapshot` to refresh refs."));
+                    }
+                };
                 let after_cx = after_box.x + after_box.width * 0.5;
                 let after_cy = after_box.y + after_box.height * 0.5;
                 let after_moved = (after_cx - prev_center.0).hypot(after_cy - prev_center.1);
@@ -219,12 +280,34 @@ pub async fn resolve_and_guard_target(
     })
 }
 
+enum BoxQuery {
+    Visible(FrameTransform, Rect),
+    /// Node has a valid non-empty local box, but is currently clipped outside an ancestor iframe.
+    ClippedByIframe,
+}
+
+async fn scroll_into_view_or_stale(
+    cdp: &CdpClient,
+    entry: &RefEntry,
+    ref_id: &str,
+) -> Result<(), AppError> {
+    cdp.dom_scroll_into_view_if_needed(&entry.key.session_id, entry.key.backend_dom_node_id)
+        .await
+        .map_err(|e| {
+            AppError::new(
+                ErrorCode::StaleRef,
+                format!("failed to scroll ref {ref_id} into view: {}", e.message),
+            )
+            .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
+        })
+}
+
 async fn query_target_box(
     cdp: &CdpClient,
     frame_tree: &FrameSessionTree,
     entry: &RefEntry,
     ref_id: &str,
-) -> Result<(FrameTransform, Rect), AppError> {
+) -> Result<BoxQuery, AppError> {
     let transform = resolve_frame_transform(cdp, frame_tree, &entry.key.session_id).await?;
     let box_res = cdp
         .dom_get_box_model(&entry.key.session_id, entry.key.backend_dom_node_id)
@@ -243,14 +326,10 @@ async fn query_target_box(
         )
         .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
     })?;
-    let iframe_visible = translate_and_clip(local_rect, &transform).ok_or_else(|| {
-        AppError::new(
-            ErrorCode::StaleRef,
-            format!("ref {ref_id} is clipped outside its ancestor iframe or has zero area"),
-        )
-        .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
-    })?;
-    Ok((transform, iframe_visible))
+    match translate_and_clip(local_rect, &transform) {
+        Some(rect) => Ok(BoxQuery::Visible(transform, rect)),
+        None => Ok(BoxQuery::ClippedByIframe),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -292,7 +371,7 @@ async fn verify_hit_test(
         let matches = match hit_bid {
             Some(bid) => {
                 is_same_or_descendant(cdp, &hop.parent_session_id, hop.owner_backend_node_id, bid)
-                    .await
+                    .await?
             }
             None => false,
         };
@@ -336,7 +415,7 @@ async fn verify_hit_test(
                 entry.key.backend_dom_node_id,
                 bid,
             )
-            .await
+            .await?
         }
         None => false,
     };
@@ -358,9 +437,9 @@ async fn is_same_or_descendant(
     session_id: &str,
     expected_backend_id: i64,
     hit_backend_id: i64,
-) -> bool {
+) -> Result<bool, AppError> {
     if expected_backend_id == hit_backend_id {
-        return true;
+        return Ok(true);
     }
     let res = cdp
         .send(
@@ -373,13 +452,24 @@ async fn is_same_or_descendant(
             }),
         )
         .await;
-    let Ok(val) = res else {
-        return false;
+    let val = match res {
+        Ok(v) => v,
+        Err(err) if is_session_gone_error(&err) => {
+            return Err(AppError::new(
+                ErrorCode::StaleRef,
+                format!(
+                    "session {session_id} detached during hit-test descendant check: {}",
+                    err.message
+                ),
+            )
+            .with_hint("Re-run `manual-browser snapshot` to refresh refs."));
+        }
+        Err(_) => return Ok(false),
     };
     let Some(root) = val.get("node") else {
-        return false;
+        return Ok(false);
     };
-    subtree_contains_backend_id(root, hit_backend_id)
+    Ok(subtree_contains_backend_id(root, hit_backend_id))
 }
 
 fn subtree_contains_backend_id(node: &Value, target_bid: i64) -> bool {
