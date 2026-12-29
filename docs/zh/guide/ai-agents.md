@@ -1,0 +1,102 @@
+# AI Agent 工作流
+
+`manual-browser` 专为工具调用型 AI Agent 打造：提供紧凑无障碍快照、跨 iframe 稳定 `@eN` 引用、结构化 `--json` 响应以及随二进制版本同步内嵌的 Skill 文档。
+
+---
+
+## 内置 Agent Skills
+
+直接通过 CLI 读取内嵌工作流说明：
+
+```bash
+manual-browser skills list
+manual-browser skills get core
+```
+
+使用 `skills get core` 可确保 Agent 提示词中的命令、参数与错误码与当前安装的二进制版本完全一致。
+
+---
+
+## 推荐工作流循环
+
+1. **导航：** `manual-browser --json open <url>`
+2. **观察：** `manual-browser --json snapshot -i`
+3. **操作：** `manual-browser --json click @e1` 或 `manual-browser --json fill @e2 "query"`
+4. **增量复查：** `manual-browser --json snapshot -i --delta`
+
+### 为什么使用 `snapshot -i --delta`？
+
+- `-i`（`--interactive`）仅保留可交互角色（`button`、`link`、`textbox`、`searchbox`、`combobox`、`checkbox`、`radio`、`switch`、`tab`、`menuitem`、`option`、`slider`、`spinbutton`）与必要的结构化上下文节点（`heading`、`navigation`、`main`、`form`、`dialog`、`alertdialog`、`region`、`banner`、`contentinfo`、`complementary`、`iframe`）。
+- `@eN` 引用在同一次顶层导航周期内按 `(session_id, frame_id, backend_dom_node_id)` **稳定分配**：已存在节点保持原有 `@eN`，新增节点顺延分配新编号，移除节点的编号不会在同一文档周期内被复用。
+- `--delta` 仅返回与上一次快照之间的行级差异，显著降低 Agent 上下文占用。
+
+---
+
+## 跨域 Iframe（OOPIF）统一交互
+
+`manual-browser` 会自动附加跨域 `<iframe>` 目标（`Target.setAutoAttach { flatten: true }`），并通过 `DOM.getFrameOwner` 与 `DOM.getBoxModel` 计算逐层偏移与裁剪区域，将子帧无障碍树直接拼接在 `[iframe url="..."]` 节点之下。
+
+Agent 可以直接使用统一的 `@eN`（如 `click @e12`、`fill @e13 "..."`）操作跨域 iframe 内的元素，无需手动切换 frame 上下文。
+
+---
+
+## 零 DOM 注入离屏标注截图
+
+当需要视觉信息辅助决策或排查遮挡时：
+
+```bash
+manual-browser --json screenshot --annotate
+```
+
+- 通过 `Page.captureScreenshot` 采集原始 PNG。
+- 在 Rust 内存缓冲区中直接解码并用内置点阵像素字体绘制 `@eN` 边框与标签——**不向网页注入任何 CSS 或 DOM 节点**。
+- 省略 `[path]` 时，默认保存到 `$MANUAL_BROWSER_HOME/screenshots/<session>-<timestamp>.png`，并在 `--json` 模式下返回 `{ "path", "width", "height", "annotated" }`，避免在上下文中输出冗长的 base64 字符串。
+
+---
+
+## 动作前漂移/遮挡校验与错误恢复
+
+每次执行 `@ref` 交互（`click`、`dblclick`、`hover`、`fill`、`type`）前，都会重新查询 `DOM.getBoxModel` 并执行两阶段 `DOM.getNodeForLocation` 命中测试：
+
+- **`stale_ref` / `unknown_ref`：** 元素已卸载、不可见或移出所属 iframe 裁剪区域。重新执行 `snapshot -i` 即可刷新引用。
+- **`occluded`：** 其他元素（例如弹窗或 Cookie 横幅）遮挡了目标的所有采样点。可通过 `snapshot -i` 或 `screenshot --annotate` 查看遮挡元素并关闭后再重试。
+- **`tab_gone`：** 已锁定的标签页被外部关闭。使用 `tab new`、`tab use <ownedId>` 或 `close` 恢复。
+- **`session_config_mismatch`：** 运行中的会话绑定了不同的连接模式或 `--seed`。请更换 `--session` 或先运行 `close`。
+
+### `--json` 返回格式
+
+成功响应：
+
+```json
+{
+  "ok": true,
+  "data": { "ref_id": "@e1", "x": 412.4, "y": 218.7 },
+  "meta": {
+    "session": "default",
+    "target_id": "A1B2C3...",
+    "pace": "natural",
+    "attention_state": "focused",
+    "elapsed_ms": 842
+  }
+}
+```
+
+错误响应：
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "occluded",
+    "message": "target element is covered by another element",
+    "hint": "Inspect `snapshot -i` or `screenshot --annotate`, dismiss the overlay, and retry."
+  },
+  "meta": {
+    "session": "default",
+    "target_id": "A1B2C3...",
+    "pace": "natural",
+    "attention_state": "focused",
+    "elapsed_ms": 48
+  }
+}
+```

@@ -1,0 +1,62 @@
+# Chrome Profiles & Tabs
+
+`manual-browser` supports four mutually exclusive connection modes and strictly isolates session-owned tabs from your personal browsing tabs.
+
+## Connection Modes
+
+Passing more than one of `--profile`, `--isolated`, or `--cdp` fails immediately with exit code `2` (`invalid_args`).
+
+| Mode | Flag | Chrome Ownership | Tab Behavior |
+| --- | --- | --- | --- |
+| **Default (Live Chrome)** | *(none)* | Externally owned | Attaches via `DevToolsActivePort`; opens a dedicated window (`newWindow: true`) |
+| **Persistent Profile** | `--profile <name\|path>` | Daemon owned | Launches Chrome with `--user-data-dir`; closed on `close` or idle shutdown |
+| **Ephemeral Isolated** | `--isolated` | Daemon owned | Launches Chrome with a temporary `--user-data-dir`; deleted on `close` |
+| **Explicit CDP** | `--cdp <port\|url>` | Externally owned | Connects to `ws://`/`wss://` directly or resolves `/json/version` from HTTP/port |
+
+### 1. Default Live Profile Reuse
+
+When no connection flags are supplied, `manual-browser` locates `DevToolsActivePort` in your OS default Google Chrome User Data directory:
+
+- **macOS:** `~/Library/Application Support/Google/Chrome/DevToolsActivePort`
+- **Linux:** `$XDG_CONFIG_HOME/google-chrome/DevToolsActivePort` (fallback `~/.config/google-chrome/DevToolsActivePort`)
+- **Windows:** `%LOCALAPPDATA%\Google\Chrome\User Data\DevToolsActivePort`
+
+Because Chrome 144+ `chrome://inspect/#remote-debugging` exposes a WebSocket-only endpoint (HTTP `/json/version` and `/json` return `404`), `manual-browser` parses line 1 (`port`) and line 2 (`ws_path`) directly from `DevToolsActivePort` and connects to `ws://127.0.0.1:<port><ws_path>`.
+
+If `DevToolsActivePort` is missing or unreachable, `manual-browser` never silently falls back to a blank profile—it returns `chrome_remote_debugging_disabled` with setup instructions.
+
+### 2. Persistent Isolated Profiles (`--profile`)
+
+- If `<name>` contains no path separator (e.g., `--profile work`), it resolves to `~/.manual-browser/profiles/work`.
+- If a path is given (e.g., `--profile ./my-profile`), that directory is used directly.
+- Chrome is launched with `--remote-debugging-port=0`, `--disable-blink-features=AutomationControlled`, `--no-first-run`, and `--no-default-browser-check` (and explicitly omits `--enable-automation`).
+- If the directory is already locked by another session or running Chrome process, `manual-browser` fails cleanly with `profile_in_use`.
+
+### 3. Ephemeral Profiles (`--isolated`)
+
+Uses `~/.manual-browser/tmp/<session>-<uuid>` as `--user-data-dir` and deletes it recursively when the session closes or the daemon exits.
+
+### 4. Explicit CDP Endpoint (`--cdp`)
+
+- Passing `ws://...` or `wss://...` connects directly over WebSocket.
+- Passing a port (`9222`) or `http://127.0.0.1:9222` fetches `/json/version` to discover `webSocketDebuggerUrl`.
+
+---
+
+## Owned-Tabs-Only Privacy & Strict `targetId` Pinning
+
+When attached to your live Chrome or an external `--cdp` endpoint:
+
+- **Dedicated Window:** `manual-browser` opens a new window via `Target.createTarget { url: "about:blank", newWindow: true }` so your personal window and tabs remain untouched while `document.visibilityState` stays `"visible"`.
+- **Owned-Tabs-Only Visibility:** Every created `targetId` is recorded in `owned_targets` inside `daemon.meta.json`. Commands like `tab list`, `tab use`, and `tab close` only inspect and operate on `owned_targets`—your personal Chrome tabs are never listed or modified. Trying to target a non-owned tab returns `tab_not_owned`.
+- **Strict Tab Pinning (`tab_gone`):** If the pinned tab is closed externally, `manual-browser` does not silently switch to another tab. Subsequent page commands return `tab_gone` (with `targetId` and `lastUrl`), and you can recover with `tab new`, `tab use <ownedId>`, or `close`.
+- **Detaching Safely:** `close` closes only owned tabs (and never terminates your personal Chrome). Pass `close --keep-tab` to detach the daemon while leaving externally owned tabs open.
+
+---
+
+## Session Stickiness & Multi-Session Isolation
+
+- `--session <name>` (default `default`, allowed characters `[a-zA-Z0-9_-]{1,64}`) isolates daemon socket, virtual cursor, attention state, and owned tabs under `$MANUAL_BROWSER_HOME/sessions/<session>/`.
+- Connection mode (`default`, `--profile`, `--isolated`, `--cdp`) and `--seed` are bound when a session starts. Passing a conflicting mode or seed to an already-running session exits with code `2` (`session_config_mismatch`).
+- `--pace` is sticky per session: omit it on follow-up commands to keep the session's active pace, or pass `--pace <preset>` to update it.
+- In `doctor` JSON output, the raw `ws_path` secret from `DevToolsActivePort` is redacted and reported only as `ws_path_present: true`.

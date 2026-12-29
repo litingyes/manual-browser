@@ -1,0 +1,107 @@
+# CLI 命令与错误码
+
+`manual-browser` 与短别名 `mb` 提供完全一致的命令行接口。
+
+## 全局参数
+
+| 参数 | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--session <name>` | `MANUAL_BROWSER_SESSION` | `default` | 隔离守护进程状态、锁定标签页与虚拟光标的会话名（`[a-zA-Z0-9_-]{1,64}`） |
+| `--pace <preset>` | `MANUAL_BROWSER_PACE` | `natural`（新建会话） | 粘性节奏预设：`brisk`、`natural` 或 `careful` |
+| `--profile <name\|path>` | `MANUAL_BROWSER_PROFILE` | — | 启动持久化隔离 Chrome 配置目录 |
+| `--isolated` | — | `false` | 启动临时隔离 Chrome 配置，`close` 时自动删除 |
+| `--cdp <port\|url>` | — | — | 连接显式 CDP 端口、`http://` 地址或 `ws://`/`wss://` 地址 |
+| `--chrome-path <path>` | `MANUAL_BROWSER_CHROME_PATH` | 自动探测 | 指定 Google Chrome 可执行文件路径 |
+| `--connect-timeout <ms>` | — | `30000` | 连接或启动 Chrome 的超时时间（毫秒） |
+| `--timeout <ms>` | — | `30000` | 命令执行与 `wait --text` 的超时时间（毫秒） |
+| `--seed <u64>` | — | 系统熵 | 会话创建时绑定的确定性随机种子 |
+| `--json` | — | `false` | 输出机器可读 JSON `{ ok, data, meta }` / `{ ok: false, error }` |
+
+---
+
+## 命令列表
+
+### 页面导航（含 L2 阅读停留）
+
+- `open <url>`（别名 `goto <url>`）—— 导航到目标 URL 并执行基于页面正文的阅读停留。
+- `back` —— 浏览器历史后退。
+- `forward` —— 浏览器历史前进。
+- `reload [--ignore-cache]` —— 刷新当前锁定标签页（`--ignore-cache` 可忽略浏览器缓存）。
+
+### 页面观测（零人工延迟）
+
+- `snapshot [-i|--interactive] [--delta] [--max-depth <n>]` —— 获取带稳定 `@eN` 引用的紧凑无障碍树快照。
+  - `-i` / `--interactive`：仅输出交互元素及必要的结构化上下文/iframe 节点。
+  - `--delta`：仅返回相对于上次快照的行级增量变化。
+  - `--max-depth <n>`：限制最大遍历深度。
+- `get <kind> [@ref] [attr]` —— 读取页面或元素属性：
+  - `get url` —— 当前锁定标签页 URL。
+  - `get title` —— 当前页面标题。
+  - `get text <@ref>` —— 目标 `@ref` 的无障碍文本。
+  - `get value <@ref>` —— 目标 `@ref` 的当前值。
+  - `get attr <@ref> <attr>` —— 通过 `DOM.describeNode` 读取指定 DOM 属性。
+  - `get box <@ref>` —— 转换到顶层视口坐标的包围盒（`x`, `y`, `width`, `height`）。
+- `screenshot [path] [--full-page] [--annotate]` —— 采集无 DOM/CSS 注入的 PNG 截图。
+  - `[path]`：可选保存路径，默认写入 `$MANUAL_BROWSER_HOME/screenshots/<session>-<timestamp>.png`。
+  - `--full-page`：截取超出当前视口的整页内容。
+  - `--annotate`：在内存中离屏绘制 `@eN` 边框与标签。
+
+### 拟人交互（完整 L1 + L2 引擎）
+
+- `click <@ref>` —— 必要时滚动入视口，校验可见性与遮挡后平滑移动并左键点击。
+- `dblclick <@ref>` —— 校验可见性与遮挡后平滑移动并双击。
+- `hover <@ref>` —— 校验可见性与遮挡后平滑移动并悬停。
+- `fill <@ref> <text>` —— 点击 `@ref`、全选（macOS 为 `Meta+a`，其余平台为 `Control+a`）、清空后拟人输入 `text`。
+- `type <@ref> <text>` —— 点击 `@ref` 并按拟人节奏追加输入 `text`。
+- `press <key>` —— 按下单个按键或组合键（例如 `Enter`、`Tab`、`Escape`、`Control+a`、`Meta+Shift+k`）。
+- `scroll <up|down|left|right> [px]` —— 发送脉冲式滚轮事件（`px` 默认 `500`）。
+- `wait <ms> | wait --text <substr>` —— 等待指定毫秒数，或轮询无障碍树直到出现 `<substr>`（受 `--timeout` 约束）。
+
+### 标签页与会话生命周期（零延迟）
+
+- `tab list` —— 列出当前会话拥有的活跃标签页。
+- `tab new [url]` —— 新建会话自有标签页（接入外部 Chrome 时使用 `newWindow: true`）并锁定为当前目标。
+- `tab use <targetId|index>` —— 切换到 `tab list` 中的指定自有 `targetId` 或序号。
+- `tab close [targetId]` —— 关闭指定自有标签页（默认关闭当前锁定标签页）。
+- `status` —— 查看守护进程 PID、版本、连接模式、节奏预设、注意力状态、`target_id`、`last_url`、`seed` 与光标坐标 `(x, y)`。
+- `close [--all] [--keep-tab]` —— 关闭当前会话（`--all` 关闭所有活跃会话）；`--keep-tab`（不可与 `--all` 合用）可在分离时保留外部 Chrome 中的自有标签页。
+
+### 诊断与内置技能
+
+- `doctor` —— 检查 `home_dir`、Chrome 可执行文件、默认 `DevToolsActivePort` 连通性（脱敏输出 `ws_path_present`）及活跃会话列表。
+- `skills list` —— 列出内置 Agent 技能文档。
+- `skills get <name>` —— 输出指定技能 Markdown 文档（例如 `manual-browser skills get core`）。
+
+---
+
+## 环境变量
+
+| 变量名 | 默认值 | 用途 |
+| --- | --- | --- |
+| `MANUAL_BROWSER_HOME` | `~/.manual-browser` | 会话状态、隔离配置、临时目录及默认截图保存根目录 |
+| `MANUAL_BROWSER_SESSION` | `default` | 默认 `--session` 名称 |
+| `MANUAL_BROWSER_PACE` | `natural` | 默认 `--pace` 预设 |
+| `MANUAL_BROWSER_PROFILE` | — | 默认 `--profile` 名称或路径 |
+| `MANUAL_BROWSER_CHROME_PATH` | — | 显式指定 Google Chrome 可执行文件路径 |
+| `MANUAL_BROWSER_IDLE_TIMEOUT_SECS` | `1800` | 守护进程空闲自动退出秒数（`0` 表示禁用超时退出） |
+| `MANUAL_BROWSER_BIN` | — | npm 包装脚本优先调用的本地二进制路径覆盖 |
+
+---
+
+## 错误码与退出码
+
+| 错误码 | 退出码 | 说明 |
+| --- | --- | --- |
+| `chrome_remote_debugging_disabled` | `1` | 默认 Chrome 目录缺少 `DevToolsActivePort`、格式无效或无法连接 |
+| `chrome_not_found` | `1` | 未找到可用的 Google Chrome 可执行文件 |
+| `profile_in_use` | `1` | `--profile` 目录已被其他会话或 Chrome 进程锁定 |
+| `session_config_mismatch` | `2` | 运行中会话已绑定了不同的连接模式或 `--seed` |
+| `connect_timeout` | `1` | 连接或启动 Chrome 超时（`--connect-timeout`） |
+| `tab_gone` | `1` | 当前锁定的 `targetId` 已被关闭或分离 |
+| `tab_not_owned` | `1` | 目标标签页不属于当前会话的 `owned_targets` |
+| `unknown_ref` | `1` | 当前快照中不存在该 `@ref` |
+| `stale_ref` | `1` | 元素或其祖先 iframe 已卸载、隐藏或裁剪面积为零 |
+| `occluded` | `1` | `DOM.getNodeForLocation` 命中校验发现目标被其他元素遮挡 |
+| `cdp_error` | `1` | CDP 传输或协议命令错误 |
+| `daemon_error` | `1` | 本地守护进程启动或 IPC 通信失败 |
+| `invalid_args` | `2` | 命令行参数、标志组合或会话名无效 |
