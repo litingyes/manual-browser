@@ -167,10 +167,15 @@ impl CdpClient {
                 }
             };
 
-            task_closed.store(true, Ordering::Release);
             let waiters: Vec<oneshot::Sender<RawResponse>> = match task_pending.lock() {
-                Ok(mut map) => map.drain().map(|(_, tx)| tx).collect(),
-                Err(_) => Vec::new(),
+                Ok(mut map) => {
+                    task_closed.store(true, Ordering::Release);
+                    map.drain().map(|(_, tx)| tx).collect()
+                }
+                Err(_) => {
+                    task_closed.store(true, Ordering::Release);
+                    Vec::new()
+                }
             };
             for tx in waiters {
                 let _ = tx.send(RawResponse::Closed(close_reason.clone()));
@@ -235,6 +240,12 @@ impl CdpClient {
             let mut map = self.inner.pending.lock().map_err(|_| {
                 AppError::new(ErrorCode::CdpError, "CDP pending request map poisoned")
             })?;
+            if self.is_closed() {
+                return Err(AppError::new(
+                    ErrorCode::CdpError,
+                    format!("cannot send {method}: CDP connection is closed"),
+                ));
+            }
             map.insert(id, tx);
         }
 

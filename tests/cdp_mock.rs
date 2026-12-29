@@ -520,3 +520,57 @@ async fn test_typed_wrappers_and_create_target_new_window() {
     assert!(calls.iter().all(|c| !c.method.starts_with("Runtime.")
         && c.method != "Page.addScriptToEvaluateOnNewDocument"));
 }
+
+#[tokio::test]
+async fn test_concurrent_send_and_abrupt_server_close_never_hangs() {
+    for iter in 0..25 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/devtools/browser/race");
+        let close_delay = Duration::from_micros((iter % 5) * 300);
+
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+                return;
+            };
+            tokio::time::sleep(close_delay).await;
+            drop(ws_stream);
+        });
+
+        let client = CdpClient::connect(&ws_url, Duration::from_secs(5), None)
+            .await
+            .unwrap();
+
+        let mut handles = Vec::with_capacity(16);
+        for _ in 0..16 {
+            let c = client.clone();
+            handles.push(tokio::spawn(async move {
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    c.send(None, "Target.getTargets", json!({})),
+                )
+                .await
+                .expect("send hung across abrupt server close")
+            }));
+        }
+
+        for handle in handles {
+            let res = handle.await.unwrap();
+            if let Err(err) = res {
+                assert_eq!(err.code, ErrorCode::CdpError);
+            }
+        }
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.send(None, "Target.getTargets", json!({})),
+        )
+        .await
+        .expect("post-close send hung")
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::CdpError);
+    }
+}
