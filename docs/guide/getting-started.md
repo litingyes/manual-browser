@@ -1,6 +1,10 @@
+---
+description: Install manual-browser (mb), connect to local Chrome 144+ or launch an isolated profile, and run your first AI agent loop.
+---
+
 # Getting Started
 
-`manual-browser` (`mb`) drives your real local Google Chrome over a clean, human-paced Rust daemon.
+`manual-browser` and its short alias `mb` are identical binaries that drive your real local Google Chrome over a clean, human-paced Rust daemon.
 
 ## Installation
 
@@ -8,6 +12,12 @@
 
 ```bash
 npm install -g manual-browser
+```
+
+Or run directly without a global install:
+
+```bash
+npx manual-browser --help
 ```
 
 The `manual-browser` package installs the prebuilt native binary for your platform (`@manual-browser/darwin-arm64`, `@manual-browser/darwin-x64`, `@manual-browser/linux-x64-gnu`, `@manual-browser/linux-arm64-gnu`, or `@manual-browser/win32-x64-msvc`) via `optionalDependencies`.
@@ -24,6 +34,19 @@ Verify installation:
 manual-browser --version
 mb --version
 ```
+
+---
+
+## Choose a Connection Mode
+
+| Mode | Command Prefix | Best For |
+| --- | --- | --- |
+| **Default (Live Chrome)** | *(none)* | Reusing your existing logins on Chrome 144+ in a dedicated owned window |
+| **Ephemeral Isolated** | `--isolated` | Quick clean runs with no remote debugging toggle; deleted on `close` |
+| **Persistent Profile** | `--profile <name\|path>` | Dedicated automation profiles persisted across sessions |
+| **Explicit CDP** | `--cdp <port\|url>` | Attaching to a pre-started debugging port, HTTP, or WebSocket endpoint |
+
+See [Chrome Profiles & Tabs](/guide/chrome-profiles) for full ownership, isolation, and session-stickiness rules.
 
 ---
 
@@ -93,3 +116,19 @@ For machine-readable output on any command, add `--json`:
 ```bash
 manual-browser --json snapshot -i
 ```
+
+---
+
+## First-Run Troubleshooting
+
+- **`chrome_remote_debugging_disabled`:** Enable remote debugging at `chrome://inspect/#remote-debugging`, confirm Chrome is running, and re-run `manual-browser doctor`. Or switch to `--isolated` / `--profile <name>`.
+- **Approval dialog stalls connection:** Look for Chrome's remote debugging confirmation prompt. If you miss it or need longer, pass `--connect-timeout <ms>`.
+- **Minimized or occluded Chrome window (macOS):** Hidden Chrome windows suspend rendering frames and can stall synthetic pointer/wheel input. `manual-browser` automatically tries `Page.bringToFront` once; if a command still times out, bring the Chrome window onto the active Space and retry.
+
+---
+
+## Next Steps
+
+- [Chrome Profiles & Tabs](/guide/chrome-profiles) — connection modes, owned-tab privacy, and session isolation.
+- [AI Agent Workflows](/guide/ai-agents) — `snapshot -i --delta`, OOPIFs, offscreen annotations, and `--json` error recovery.
+- [CLI & Error Codes](/reference/cli) — complete flag reference, environment variables, and exit codes.

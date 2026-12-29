@@ -1,3 +1,7 @@
+---
+description: 面向 AI Agent 的浏览器操作闭环：内置版本同步技能、跨 iframe 稳定 @eN 快照、--delta 差异、离屏 PNG 标注与 --json 错误恢复。
+---
+
 # AI Agent 工作流
 
 `manual-browser` 专为工具调用型 AI Agent 打造：提供紧凑无障碍快照、跨 iframe 稳定 `@eN` 引用、结构化 `--json` 响应以及随二进制版本同步内嵌的 Skill 文档。
@@ -23,6 +27,7 @@ manual-browser skills get core
   name="ai-agent-loop"
   alt="AI Agent 浏览器操作闭环"
   caption="覆盖导航、零延迟快照、可选离屏标注截图、受保护拟人交互、增量差异观察与 tab_gone / stale_ref / occluded 结构化恢复的完整闭环。"
+  eager
 />
 
 1. **导航：** `manual-browser --json open <url>`
@@ -42,7 +47,7 @@ manual-browser skills get core
 
 `manual-browser` 会自动附加跨域 `<iframe>` 目标（`Target.setAutoAttach { flatten: true }`），并通过 `DOM.getFrameOwner` 与 `DOM.getBoxModel` 计算逐层偏移与裁剪区域，将子帧无障碍树直接拼接在 `[iframe url="..."]` 节点之下。
 
-Agent 可以直接使用统一的 `@eN`（如 `click @e12`、`fill @e13 "..."`）操作跨域 iframe 内的元素，无需手动切换 frame 上下文。
+Agent 可以直接使用统一的 `@eN`（如 `click @e12`、`fill @e13 "..."`）操作跨域 iframe 内的元素，无需手动切换 frame 上下文。关于坐标换算与两阶段命中校验的底层实现，请参阅 [系统架构与洁净 CDP](/zh/reference/architecture#跨域-oopif-与两阶段动作前守卫-src-snapshot)。
 
 ---
 
@@ -55,7 +60,7 @@ manual-browser --json screenshot --annotate
 ```
 
 - 通过 `Page.captureScreenshot` 采集原始 PNG。
-- 在 Rust 内存缓冲区中直接解码并用内置点阵像素字体绘制 `@eN` 边框与标签——**不向网页注入任何 CSS 或 DOM 节点**。
+- 绘制前会刷新实时元素包围盒、文档滚动偏移以及宽页 DPR，随后在 Rust 内存缓冲区中直接解码并用内置点阵像素字体绘制 `@eN` 边框与标签——**不向网页注入任何 CSS 或 DOM 节点**。
 - 省略 `[path]` 时，默认保存到 `$MANUAL_BROWSER_HOME/screenshots/<session>-<timestamp>.png`，并在 `--json` 模式下返回 `{ "path", "width", "height", "annotated" }`，避免在上下文中输出冗长的 base64 字符串。
 
 ---
@@ -68,6 +73,8 @@ manual-browser --json screenshot --annotate
 - **`occluded`：** 其他元素（例如弹窗或 Cookie 横幅）遮挡了目标的所有采样点。可通过 `snapshot -i` 或 `screenshot --annotate` 查看遮挡元素并关闭后再重试。
 - **`tab_gone`：** 已锁定的标签页被外部关闭。使用 `tab new`、`tab use <ownedId>` 或 `close` 恢复。
 - **`session_config_mismatch`：** 运行中的会话绑定了不同的连接模式或 `--seed`。请更换 `--session` 或先运行 `close`。
+
+完整错误码与退出码列表请参阅 [CLI 命令与错误码](/zh/reference/cli#错误码与退出码)；拟人节奏对操作耗时的影响请参阅 [拟人节奏引擎](/zh/guide/human-pacing)。
 
 ### `--json` 返回格式
 

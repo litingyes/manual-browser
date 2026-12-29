@@ -33,10 +33,26 @@ export default defineConfig({
       lang: 'en-US',
       themeConfig: {
         nav: [
-          { text: 'Guide', link: '/guide/getting-started' },
-          { text: 'CLI Reference', link: '/reference/cli' },
-          { text: 'Architecture', link: '/reference/architecture' },
-          { text: 'Changelog', link: '/changelog' },
+          {
+            text: 'Guide',
+            link: '/guide/getting-started',
+            activeMatch: '^/guide/(getting-started|chrome-profiles|ai-agents)',
+          },
+          {
+            text: 'Concepts',
+            link: '/reference/architecture',
+            activeMatch: '^/(guide/human-pacing|reference/architecture)',
+          },
+          {
+            text: 'CLI Reference',
+            link: '/reference/cli',
+            activeMatch: '^/reference/cli',
+          },
+          {
+            text: 'Changelog',
+            link: '/changelog',
+            activeMatch: '^/changelog',
+          },
         ],
         sidebar: [
           {
@@ -44,15 +60,25 @@ export default defineConfig({
             items: [
               { text: 'Getting Started', link: '/guide/getting-started' },
               { text: 'Chrome Profiles & Tabs', link: '/guide/chrome-profiles' },
-              { text: 'Human Pacing Engine', link: '/guide/human-pacing' },
               { text: 'AI Agent Workflows', link: '/guide/ai-agents' },
+            ],
+          },
+          {
+            text: 'Core Concepts',
+            items: [
+              { text: 'Human Pacing Engine', link: '/guide/human-pacing' },
+              { text: 'Architecture & Clean CDP', link: '/reference/architecture' },
             ],
           },
           {
             text: 'Reference',
             items: [
               { text: 'CLI & Error Codes', link: '/reference/cli' },
-              { text: 'Architecture & Clean CDP', link: '/reference/architecture' },
+            ],
+          },
+          {
+            text: 'Releases',
+            items: [
               { text: 'Changelog', link: '/changelog' },
             ],
           },
@@ -70,10 +96,26 @@ export default defineConfig({
       description: '像真人一样操作的浏览器自动化 CLI：在本地 Chrome 上为 AI Agent 提供拟人节奏控制。',
       themeConfig: {
         nav: [
-          { text: '指南', link: '/zh/guide/getting-started' },
-          { text: 'CLI 参考', link: '/zh/reference/cli' },
-          { text: '架构说明', link: '/zh/reference/architecture' },
-          { text: '更新日志', link: '/zh/changelog' },
+          {
+            text: '使用指南',
+            link: '/zh/guide/getting-started',
+            activeMatch: '^/zh/guide/(getting-started|chrome-profiles|ai-agents)',
+          },
+          {
+            text: '核心原理',
+            link: '/zh/reference/architecture',
+            activeMatch: '^/zh/(guide/human-pacing|reference/architecture)',
+          },
+          {
+            text: 'CLI 参考',
+            link: '/zh/reference/cli',
+            activeMatch: '^/zh/reference/cli',
+          },
+          {
+            text: '更新日志',
+            link: '/zh/changelog',
+            activeMatch: '^/zh/changelog',
+          },
         ],
         sidebar: [
           {
@@ -81,19 +123,35 @@ export default defineConfig({
             items: [
               { text: '快速开始', link: '/zh/guide/getting-started' },
               { text: 'Chrome 配置与标签页', link: '/zh/guide/chrome-profiles' },
-              { text: '拟人节奏引擎', link: '/zh/guide/human-pacing' },
               { text: 'AI Agent 工作流', link: '/zh/guide/ai-agents' },
+            ],
+          },
+          {
+            text: '核心原理',
+            items: [
+              { text: '拟人节奏引擎', link: '/zh/guide/human-pacing' },
+              { text: '系统架构与洁净 CDP', link: '/zh/reference/architecture' },
             ],
           },
           {
             text: '参考文档',
             items: [
               { text: 'CLI 命令与错误码', link: '/zh/reference/cli' },
-              { text: '系统架构与洁净 CDP', link: '/zh/reference/architecture' },
+            ],
+          },
+          {
+            text: '版本记录',
+            items: [
               { text: '更新日志', link: '/zh/changelog' },
             ],
           },
         ],
+        returnToTopLabel: '回到顶部',
+        sidebarMenuLabel: '菜单',
+        darkModeSwitchLabel: '主题',
+        lightModeSwitchTitle: '切换到浅色模式',
+        darkModeSwitchTitle: '切换到深色模式',
+        langMenuLabel: '多语言',
         docFooter: {
           prev: '上一页',
           next: '下一页',

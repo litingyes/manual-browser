@@ -1,6 +1,10 @@
+---
+description: 安装 manual-browser（mb），连接本地 Chrome 144+ 或启动隔离配置，完成首个 AI Agent 自动化闭环。
+---
+
 # 快速开始
 
-`manual-browser`（短别名 `mb`）通过持久化的 Rust 守护进程和洁净 CDP 协议驱动你本地的真实 Google Chrome。
+`manual-browser` 与短别名 `mb` 是完全一致的二进制命令，通过持久化的 Rust 守护进程和洁净 CDP 协议驱动你本地的真实 Google Chrome。
 
 ## 安装方式
 
@@ -8,6 +12,12 @@
 
 ```bash
 npm install -g manual-browser
+```
+
+也可以免全局安装直接运行：
+
+```bash
+npx manual-browser --help
 ```
 
 `manual-browser` 包会通过 `optionalDependencies` 自动安装对应平台的预编译原生二进制（`@manual-browser/darwin-arm64`、`@manual-browser/darwin-x64`、`@manual-browser/linux-x64-gnu`、`@manual-browser/linux-arm64-gnu` 或 `@manual-browser/win32-x64-msvc`）。
@@ -24,6 +34,19 @@ cargo install manual-browser
 manual-browser --version
 mb --version
 ```
+
+---
+
+## 选择连接模式
+
+| 模式 | 参数前缀 | 适用场景 |
+| --- | --- | --- |
+| **默认（复用本地 Chrome）** | *(无)* | 在 Chrome 144+ 上复用现有登录态，并打开独立自有窗口 |
+| **临时隔离配置** | `--isolated` | 无需开启远程调试开关的快速洁净运行，`close` 后自动删除 |
+| **持久化隔离配置** | `--profile <name\|path>` | 跨会话保留的专用自动化配置目录 |
+| **显式 CDP 端点** | `--cdp <port\|url>` | 连接预启动的调试端口、HTTP 或 WebSocket 地址 |
+
+完整的归属关系、隔离策略与会话粘性说明请参阅 [Chrome 配置与标签页](/zh/guide/chrome-profiles)。
 
 ---
 
@@ -93,3 +116,19 @@ manual-browser close
 ```bash
 manual-browser --json snapshot -i
 ```
+
+---
+
+## 首次运行排查
+
+- **`chrome_remote_debugging_disabled`：** 在 Chrome 打开 `chrome://inspect/#remote-debugging` 并开启远程调试，确认 Chrome 正在运行后重新执行 `manual-browser doctor`；或改用 `--isolated` / `--profile <name>`。
+- **授权弹窗阻塞连接：** 请留意 Chrome 弹出的远程调试授权提示；如需更长等待时间可传入 `--connect-timeout <ms>`。
+- **macOS 上 Chrome 窗口最小化或被遮挡：** 隐藏窗口会暂停渲染帧并可能阻塞合成鼠标/滚轮输入。`manual-browser` 会自动执行一次 `Page.bringToFront` 尝试唤醒；若仍超时，请将 Chrome 窗口切回当前桌面空间后重试。
+
+---
+
+## 下一步
+
+- [Chrome 配置与标签页](/zh/guide/chrome-profiles) —— 连接模式、仅限自有标签页隐私保护与会话隔离。
+- [AI Agent 工作流](/zh/guide/ai-agents) —— `snapshot -i --delta`、跨域 OOPIF、离屏标注与 `--json` 错误恢复。
+- [CLI 命令与错误码](/zh/reference/cli) —— 完整参数、环境变量与退出码说明。

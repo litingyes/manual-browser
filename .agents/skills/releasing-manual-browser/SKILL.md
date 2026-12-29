@@ -34,8 +34,9 @@ Pre-flight checklist before tagging `vX.Y.Z`. Pushing a `v*` tag triggers `.gith
    - Expand multi-fix commit bodies manually; do not rely solely on `generate-changelog.mjs --update`, which only reads commit subjects.
    - `.github/workflows/release.yml` runs `generate-changelog.mjs --prefer-existing`, so your curated `CHANGELOG.md` section becomes the GitHub Release notes verbatim.
 
-4. **Check user-facing docs and embedded CLI skill**
+4. **Check user-facing docs, diagrams, and embedded CLI skill**
    - If CLI commands, flags, defaults, or error codes changed, update `README.md`, `docs/`, and `skills/core.md`.
+   - Audit architecture and workflow diagram freshness per root `AGENTS.md`, and regenerate any stale bilingual diagrams with `/archify`.
    - Keep workspace agent skills under `.agents/skills/`, never `skills/` (`Cargo.toml` packages `skills/**` into the published crate).
 
 5. **Run all CI-parity gates locally**

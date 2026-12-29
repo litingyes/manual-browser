@@ -1,3 +1,7 @@
+---
+description: Complete CLI flag, command, environment variable, JSON envelope, error code, and exit code reference for manual-browser (mb).
+---
+
 # CLI Reference & Error Codes
 
 Both `manual-browser` and `mb` expose the exact same CLI surface.
@@ -15,7 +19,7 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 | `--connect-timeout <ms>` | — | `30000` | Timeout while connecting to or launching Chrome |
 | `--timeout <ms>` | — | `30000` | Timeout for command execution and `wait --text` |
 | `--seed <u64>` | — | OS entropy | Deterministic RNG seed bound at session creation |
-| `--json` | — | `false` | Emit machine-readable JSON `{ ok, data, meta }` / `{ ok: false, error }` |
+| `--json` | — | `false` | Emit machine-readable JSON `{ ok, data, meta }` / `{ ok: false, error, meta }` |
 
 ---
 
@@ -51,10 +55,10 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 - `click <@ref>` — Scroll into view if needed, verify visibility/occlusion, move smoothly, hesitate, and left-click.
 - `dblclick <@ref>` — Verify visibility/occlusion, move smoothly, and double-click.
 - `hover <@ref>` — Verify visibility/occlusion, move smoothly, and settle hover state.
-- `fill <@ref> <text>` — Click `@ref`, select all (`Meta+a` on macOS, `Control+a` elsewhere), clear, and human-type `text`.
-- `type <@ref> <text>` — Click `@ref` and append `text` with human typing cadence.
+- `fill <@ref> <text>` — Click `@ref`, select all (`Meta+a` on macOS, `Control+a` elsewhere), clear, and human-type `text` (accepts hyphen-prefixed values like `-42`).
+- `type <@ref> <text>` — Click `@ref`, move the caret to the end, and append `text` with human typing cadence (accepts hyphen-prefixed values like `-42`).
 - `press <key>` — Press a key or modifier chord (e.g., `Enter`, `Tab`, `Escape`, `Control+a`, `Meta+Shift+k`).
-- `scroll <up|down|left|right> [px]` — Emit pulsed wheel scroll bursts (`px` defaults to `500`).
+- `scroll <up|down|left|right> [px]` — Emit pulsed wheel scroll bursts (`px` defaults to `500`, valid range `0–100,000`).
 - `wait <ms> | wait --text <substr>` — Wait a fixed duration in milliseconds, or poll the AX tree until `<substr>` appears (bounded by `--timeout`).
 
 ### Tabs & Lifecycle (Zero Delay)
@@ -63,14 +67,25 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 - `tab new [url]` — Open a new owned tab (using `newWindow: true` when attached to external Chrome) and pin it.
 - `tab use <targetId|index>` — Switch the pinned tab to an owned `targetId` or index from `tab list`.
 - `tab close [targetId]` — Close an owned tab (defaults to the active pinned tab).
-- `status` — Show active daemon PID, version, connection mode, pace, attention state, pinned `target_id`, `last_url`, `seed`, and cursor `(x, y)`.
-- `close [--all] [--keep-tab]` — Close the current session (or all active sessions with `--all`). Pass `--keep-tab` (without `--all`) to leave externally owned tabs open when detaching.
+- `status` — Show active daemon PID, version, connection mode, pace, attention state, pinned `target_id`, `last_url`, `seed`, and cursor `(x, y)`. Never cold-spawns a daemon if no session is running.
+- `close [--all] [--keep-tab]` — Close the current session (or all active sessions with `--all`). Pass `--keep-tab` (without `--all`) to leave externally owned tabs open when detaching. Never cold-spawns a daemon if no session is running.
 
 ### Diagnostics & Embedded Skills
 
 - `doctor` — Inspect `home_dir`, Chrome binary discovery, default `DevToolsActivePort` readiness (with `ws_path_present` redaction), and active sessions.
 - `skills list` — List embedded agent skills.
 - `skills get <name>` — Print an embedded skill document (e.g., `manual-browser skills get core`).
+
+---
+
+## JSON Output Contract
+
+Passing `--json` outputs a single envelope per command:
+
+- **Success:** `{ "ok": true, "data": <payload>, "meta": { session, target_id, pace, attention_state, elapsed_ms } }`
+- **Error:** `{ "ok": false, "error": { code, message, hint?, details? }, "meta": { ... } }`
+
+See [AI Agent Workflows](/guide/ai-agents#json-envelope-format) for full request/response examples.
 
 ---
 
@@ -90,18 +105,18 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 
 ## Error Codes & Exit Codes
 
-| Code | Exit Code | Meaning |
-| --- | --- | --- |
-| `chrome_remote_debugging_disabled` | `1` | `DevToolsActivePort` missing, malformed, or unreachable in default Chrome profile |
-| `chrome_not_found` | `1` | Google Chrome executable could not be found |
-| `profile_in_use` | `1` | `--profile` directory is already locked by another session or running Chrome instance |
-| `session_config_mismatch` | `2` | Running session is bound to a different connection mode or `--seed` |
-| `connect_timeout` | `1` | Timed out connecting to or launching Chrome (`--connect-timeout`) |
-| `tab_gone` | `1` | Pinned `targetId` was closed or detached |
-| `tab_not_owned` | `1` | Requested tab is not in this session's `owned_targets` |
-| `unknown_ref` | `1` | `@ref` does not exist in the current snapshot |
-| `stale_ref` | `1` | Element or ancestor iframe detached, became hidden, or clipped to zero area |
-| `occluded` | `1` | Target element is covered by another element during `DOM.getNodeForLocation` verification |
-| `cdp_error` | `1` | Chrome DevTools Protocol transport or command error |
-| `daemon_error` | `1` | Local daemon startup or IPC failure |
-| `invalid_args` | `2` | Invalid CLI flags, arguments, or session ID |
+| Code | Exit | Meaning | Recommended Action |
+| --- | --- | --- | --- |
+| `chrome_remote_debugging_disabled` | `1` | `DevToolsActivePort` missing, malformed, or unreachable in default Chrome profile | Enable `chrome://inspect/#remote-debugging`, run `doctor`, or use `--isolated` / `--profile` |
+| `chrome_not_found` | `1` | Google Chrome executable could not be found | Install Google Chrome or pass `--chrome-path` / `MANUAL_BROWSER_CHROME_PATH` |
+| `profile_in_use` | `1` | `--profile` directory is already locked by another session or running Chrome instance | Close the other session/Chrome process or pick a different `--profile` / `--session` |
+| `session_config_mismatch` | `2` | Running session is bound to a different connection mode or `--seed` | Omit connection flags to reuse the session, switch `--session`, or run `close` first |
+| `connect_timeout` | `1` | Timed out connecting to Chrome, launching, or dispatching input to a hidden window | Approve the Chrome dialog, bring Chrome to the active Space, or increase `--connect-timeout` |
+| `tab_gone` | `1` | Pinned `targetId` was closed or detached | Run `tab new`, `tab use <ownedId>`, or `close` |
+| `tab_not_owned` | `1` | Requested tab is not in this session's `owned_targets` | List owned tabs via `tab list` and target only owned IDs |
+| `unknown_ref` | `1` | `@ref` does not exist in the current snapshot | Run `snapshot -i` and use a valid `@eN` ref |
+| `stale_ref` | `1` | Element or ancestor iframe detached, became hidden, or clipped to zero area | Re-run `snapshot -i` to refresh refs |
+| `occluded` | `1` | Target element is covered by another element during `DOM.getNodeForLocation` verification | Inspect `snapshot -i` or `screenshot --annotate`, dismiss the overlay, and retry |
+| `cdp_error` | `1` | Chrome DevTools Protocol transport or command error | Inspect `error.message` / `details`; retry or restart the session with `close` |
+| `daemon_error` | `1` | Local daemon startup or IPC failure | Run `doctor`, check permissions under `$MANUAL_BROWSER_HOME`, or run `close` |
+| `invalid_args` | `2` | Invalid CLI flags, arguments, or session ID | Check command usage with `--help` and fix conflicting/out-of-range arguments |

@@ -1,3 +1,7 @@
+---
+description: Four mutually exclusive Chrome connection modes, owned-tabs-only privacy, strict targetId pinning, and session isolation.
+---
+
 # Chrome Profiles & Tabs
 
 `manual-browser` supports four mutually exclusive connection modes and strictly isolates session-owned tabs from your personal browsing tabs.
@@ -17,6 +21,7 @@ Passing more than one of `--profile`, `--isolated`, or `--cdp` fails immediately
   name="connection-session-lifecycle"
   alt="Connection Modes & Daemon Session Lifecycle"
   caption="Full lifecycle from CLI flag validation and daemon cold-spawn locking through Chrome attach/launch, target pinning, config drift rejection, tab guards, and safe detach or cleanup."
+  eager
 />
 
 ### 1. Default Live Profile Reuse
@@ -63,6 +68,15 @@ When attached to your live Chrome or an external `--cdp` endpoint:
 ## Session Stickiness & Multi-Session Isolation
 
 - `--session <name>` (default `default`, allowed characters `[a-zA-Z0-9_-]{1,64}`) isolates daemon socket, virtual cursor, attention state, and owned tabs under `$MANUAL_BROWSER_HOME/sessions/<session>/`.
-- Connection mode (`default`, `--profile`, `--isolated`, `--cdp`) and `--seed` are bound when a session starts. Passing a conflicting mode or seed to an already-running session exits with code `2` (`session_config_mismatch`).
+- Connection mode (`default`, `--profile`, `--isolated`, `--cdp`) and `--seed` are bound when a session starts. Follow-up commands that omit connection flags automatically reuse the running session's bound mode; passing a *different* mode or `--seed` exits with code `2` (`session_config_mismatch`).
 - `--pace` is sticky per session: omit it on follow-up commands to keep the session's active pace, or pass `--pace <preset>` to update it.
+- `status` and `close` never cold-spawn a daemon when no session is currently running.
 - In `doctor` JSON output, the raw `ws_path` secret from `DevToolsActivePort` is redacted and reported only as `ws_path_present: true`.
+
+---
+
+## Related
+
+- [AI Agent Workflows](/guide/ai-agents) — use owned tabs with `snapshot -i --delta` and `--json`.
+- [Architecture & Clean CDP](/reference/architecture) — daemon lock/ready files, Unix socket path hashing, and version lockstep.
+- [CLI & Error Codes](/reference/cli) — flags, environment variables, and recovery actions.

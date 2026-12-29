@@ -1,3 +1,7 @@
+---
+description: manual-browser（mb）完整 CLI 参数、子命令、环境变量、JSON 输出契约、错误码与退出码参考。
+---
+
 # CLI 命令与错误码
 
 `manual-browser` 与短别名 `mb` 提供完全一致的命令行接口。
@@ -15,7 +19,7 @@
 | `--connect-timeout <ms>` | — | `30000` | 连接或启动 Chrome 的超时时间（毫秒） |
 | `--timeout <ms>` | — | `30000` | 命令执行与 `wait --text` 的超时时间（毫秒） |
 | `--seed <u64>` | — | 系统熵 | 会话创建时绑定的确定性随机种子 |
-| `--json` | — | `false` | 输出机器可读 JSON `{ ok, data, meta }` / `{ ok: false, error }` |
+| `--json` | — | `false` | 输出机器可读 JSON `{ ok, data, meta }` / `{ ok: false, error, meta }` |
 
 ---
 
@@ -51,10 +55,10 @@
 - `click <@ref>` —— 必要时滚动入视口，校验可见性与遮挡后平滑移动并左键点击。
 - `dblclick <@ref>` —— 校验可见性与遮挡后平滑移动并双击。
 - `hover <@ref>` —— 校验可见性与遮挡后平滑移动并悬停。
-- `fill <@ref> <text>` —— 点击 `@ref`、全选（macOS 为 `Meta+a`，其余平台为 `Control+a`）、清空后拟人输入 `text`。
-- `type <@ref> <text>` —— 点击 `@ref` 并按拟人节奏追加输入 `text`。
+- `fill <@ref> <text>` —— 点击 `@ref`、全选（macOS 为 `Meta+a`，其余平台为 `Control+a`）、清空后拟人输入 `text`（支持如 `-42` 的连字符开头文本）。
+- `type <@ref> <text>` —— 点击 `@ref`、将光标移至末尾并按拟人节奏追加输入 `text`（支持如 `-42` 的连字符开头文本）。
 - `press <key>` —— 按下单个按键或组合键（例如 `Enter`、`Tab`、`Escape`、`Control+a`、`Meta+Shift+k`）。
-- `scroll <up|down|left|right> [px]` —— 发送脉冲式滚轮事件（`px` 默认 `500`）。
+- `scroll <up|down|left|right> [px]` —— 发送脉冲式滚轮事件（`px` 默认 `500`，有效范围 `0–100,000`）。
 - `wait <ms> | wait --text <substr>` —— 等待指定毫秒数，或轮询无障碍树直到出现 `<substr>`（受 `--timeout` 约束）。
 
 ### 标签页与会话生命周期（零延迟）
@@ -63,14 +67,25 @@
 - `tab new [url]` —— 新建会话自有标签页（接入外部 Chrome 时使用 `newWindow: true`）并锁定为当前目标。
 - `tab use <targetId|index>` —— 切换到 `tab list` 中的指定自有 `targetId` 或序号。
 - `tab close [targetId]` —— 关闭指定自有标签页（默认关闭当前锁定标签页）。
-- `status` —— 查看守护进程 PID、版本、连接模式、节奏预设、注意力状态、`target_id`、`last_url`、`seed` 与光标坐标 `(x, y)`。
-- `close [--all] [--keep-tab]` —— 关闭当前会话（`--all` 关闭所有活跃会话）；`--keep-tab`（不可与 `--all` 合用）可在分离时保留外部 Chrome 中的自有标签页。
+- `status` —— 查看守护进程 PID、版本、连接模式、节奏预设、注意力状态、`target_id`、`last_url`、`seed` 与光标坐标 `(x, y)`。若会话未运行，绝不冷启动守护进程。
+- `close [--all] [--keep-tab]` —— 关闭当前会话（`--all` 关闭所有活跃会话）；`--keep-tab`（不可与 `--all` 合用）可在分离时保留外部 Chrome 中的自有标签页。若会话未运行，绝不冷启动守护进程。
 
 ### 诊断与内置技能
 
 - `doctor` —— 检查 `home_dir`、Chrome 可执行文件、默认 `DevToolsActivePort` 连通性（脱敏输出 `ws_path_present`）及活跃会话列表。
 - `skills list` —— 列出内置 Agent 技能文档。
 - `skills get <name>` —— 输出指定技能 Markdown 文档（例如 `manual-browser skills get core`）。
+
+---
+
+## JSON 输出契约
+
+传入 `--json` 时，每条命令输出一个统一结构化信封：
+
+- **成功：** `{ "ok": true, "data": <payload>, "meta": { session, target_id, pace, attention_state, elapsed_ms } }`
+- **失败：** `{ "ok": false, "error": { code, message, hint?, details? }, "meta": { ... } }`
+
+完整示例请参阅 [AI Agent 工作流](/zh/guide/ai-agents#json-返回格式)。
 
 ---
 
@@ -90,18 +105,18 @@
 
 ## 错误码与退出码
 
-| 错误码 | 退出码 | 说明 |
-| --- | --- | --- |
-| `chrome_remote_debugging_disabled` | `1` | 默认 Chrome 目录缺少 `DevToolsActivePort`、格式无效或无法连接 |
-| `chrome_not_found` | `1` | 未找到可用的 Google Chrome 可执行文件 |
-| `profile_in_use` | `1` | `--profile` 目录已被其他会话或 Chrome 进程锁定 |
-| `session_config_mismatch` | `2` | 运行中会话已绑定了不同的连接模式或 `--seed` |
-| `connect_timeout` | `1` | 连接或启动 Chrome 超时（`--connect-timeout`） |
-| `tab_gone` | `1` | 当前锁定的 `targetId` 已被关闭或分离 |
-| `tab_not_owned` | `1` | 目标标签页不属于当前会话的 `owned_targets` |
-| `unknown_ref` | `1` | 当前快照中不存在该 `@ref` |
-| `stale_ref` | `1` | 元素或其祖先 iframe 已卸载、隐藏或裁剪面积为零 |
-| `occluded` | `1` | `DOM.getNodeForLocation` 命中校验发现目标被其他元素遮挡 |
-| `cdp_error` | `1` | CDP 传输或协议命令错误 |
-| `daemon_error` | `1` | 本地守护进程启动或 IPC 通信失败 |
-| `invalid_args` | `2` | 命令行参数、标志组合或会话名无效 |
+| 错误码 | 退出码 | 说明 | 恢复建议 |
+| --- | --- | --- | --- |
+| `chrome_remote_debugging_disabled` | `1` | 默认 Chrome 目录缺少 `DevToolsActivePort`、格式无效或无法连接 | 开启 `chrome://inspect/#remote-debugging`，运行 `doctor`，或改用 `--isolated` / `--profile` |
+| `chrome_not_found` | `1` | 未找到可用的 Google Chrome 可执行文件 | 安装 Google Chrome，或通过 `--chrome-path` / `MANUAL_BROWSER_CHROME_PATH` 指定 |
+| `profile_in_use` | `1` | `--profile` 目录已被其他会话或 Chrome 进程锁定 | 关闭占用该配置的会话或 Chrome 进程，或更换 `--profile` / `--session` |
+| `session_config_mismatch` | `2` | 运行中会话已绑定了不同的连接模式或 `--seed` | 省略连接标志以复用当前会话，更换 `--session`，或先运行 `close` |
+| `connect_timeout` | `1` | 连接/启动 Chrome 超时，或隐藏窗口导致输入分发超时 | 确认授权弹窗，将 Chrome 窗口切至当前桌面空间，或调大 `--connect-timeout` |
+| `tab_gone` | `1` | 当前锁定的 `targetId` 已被关闭或分离 | 执行 `tab new`、`tab use <ownedId>` 或 `close` |
+| `tab_not_owned` | `1` | 目标标签页不属于当前会话的 `owned_targets` | 通过 `tab list` 查看自有标签页，仅操作自有 ID |
+| `unknown_ref` | `1` | 当前快照中不存在该 `@ref` | 运行 `snapshot -i` 获取最新的 `@eN` 引用 |
+| `stale_ref` | `1` | 元素或其祖先 iframe 已卸载、隐藏或裁剪面积为零 | 重新运行 `snapshot -i` 刷新引用 |
+| `occluded` | `1` | `DOM.getNodeForLocation` 命中校验发现目标被其他元素遮挡 | 通过 `snapshot -i` 或 `screenshot --annotate` 查看并关闭遮挡层后重试 |
+| `cdp_error` | `1` | CDP 传输或协议命令错误 | 查看 `error.message` / `details`，必要时 `close` 后重启会话 |
+| `daemon_error` | `1` | 本地守护进程启动或 IPC 通信失败 | 运行 `doctor` 检查 `$MANUAL_BROWSER_HOME` 权限，或执行 `close` 重置 |
+| `invalid_args` | `2` | 命令行参数、标志组合或会话名无效 | 运行 `--help` 核对参数，修正冲突标志或越界数值 |

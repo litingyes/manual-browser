@@ -1,3 +1,7 @@
+---
+description: Agent-ready browser loop with embedded skills, compact cross-frame @eN snapshots, --delta diffs, offscreen PNG annotations, and --json errors.
+---
+
 # AI Agent Workflows
 
 `manual-browser` is built for tool-calling AI agents: compact accessibility snapshots, stable cross-frame `@eN` refs, structured `--json` responses, and an embedded skill document matched to the installed binary version.
@@ -23,6 +27,7 @@ Using `skills get core` keeps your agent's prompt synchronized with the exact CL
   name="ai-agent-loop"
   alt="AI Agent Browser Loop"
   caption="Core agent observe–act–delta cycle with optional zero-DOM annotated screenshots and structured recovery paths for tab_gone, stale_ref, and occluded errors."
+  eager
 />
 
 1. **Navigate:** `manual-browser --json open <url>`
@@ -42,7 +47,7 @@ Using `skills get core` keeps your agent's prompt synchronized with the exact CL
 
 `manual-browser` automatically tracks cross-origin `<iframe>` targets (`Target.setAutoAttach { flatten: true }`), resolves ancestor iframe offsets and clipping rectangles via `DOM.getFrameOwner` + `DOM.getBoxModel`, and splices iframe subtrees directly under `[iframe url="..."]` in the unified snapshot.
 
-Agents interact with elements inside cross-origin iframes using the exact same `@eN` commands (`click @e12`, `fill @e13 "..."`)—no manual frame switching required.
+Agents interact with elements inside cross-origin iframes using the exact same `@eN` commands (`click @e12`, `fill @e13 "..."`)—no manual frame switching required. See [Architecture & Clean CDP](/reference/architecture#cross-origin-oopifs-two-stage-pre-action-guard-src-snapshot) for how coordinate translation and two-stage hit-testing work under the hood.
 
 ---
 
@@ -55,7 +60,7 @@ manual-browser --json screenshot --annotate
 ```
 
 - Captures a raw PNG via `Page.captureScreenshot`.
-- Decodes the PNG in Rust and draws `@eN` bounding boxes and pixel-font badges directly onto the offscreen RGBA buffer—**zero CSS or DOM nodes are injected into the page**.
+- Refreshes live element bounding boxes, document scroll offsets, and wide-page DPR before drawing `@eN` boxes and pixel-font badges directly onto the offscreen RGBA buffer—**zero CSS or DOM nodes are injected into the page**.
 - When `[path]` is omitted, saves the PNG under `$MANUAL_BROWSER_HOME/screenshots/<session>-<timestamp>.png` and returns `{ "path", "width", "height", "annotated" }` instead of flooding agent context with raw base64.
 
 ---
@@ -68,6 +73,8 @@ Before every `@ref` interaction (`click`, `dblclick`, `hover`, `fill`, `type`), 
 - **`occluded`:** Another element (such as a modal or cookie banner) covers all sampled points on the target. Run `snapshot -i` or `screenshot --annotate`, dismiss the covering element, and retry.
 - **`tab_gone`:** The pinned tab was closed externally. Recover with `tab new`, `tab use <ownedId>`, or `close`.
 - **`session_config_mismatch`:** The running session uses another connection mode or `--seed`. Use a different `--session` or run `close` first.
+
+For the full list of error codes and exit codes, see [CLI & Error Codes](/reference/cli#error-codes-exit-codes). For how pacing affects action duration, see [Human Pacing Engine](/guide/human-pacing).
 
 ### `--json` Envelope Format
 

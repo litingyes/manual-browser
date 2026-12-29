@@ -1,3 +1,7 @@
+---
+description: 四种互斥的 Chrome 连接模式、仅限自有标签页隐私隔离、严格 targetId 锁定与多会话隔离机制。
+---
+
 # Chrome 配置与标签页管理
 
 `manual-browser` 提供四种互斥的连接模式，并严格将自动化会话拥有的标签页与用户个人标签页隔离。
@@ -17,6 +21,7 @@
   name="connection-session-lifecycle"
   alt="连接模式与守护进程会话生命周期"
   caption="从参数互斥校验、冷启动锁与版本检测，到连接或启动 Chrome、锁定自有标签页、配置冲突拒绝、标签页守卫及安全分离清理的完整流程。"
+  eager
 />
 
 ### 1. 默认复用本地 Chrome
@@ -63,6 +68,15 @@
 ## 会话粘性与多会话隔离
 
 - `--session <name>`（默认 `default`，仅允许 `[a-zA-Z0-9_-]{1,64}`）将套接字、虚拟光标、注意力状态和自有标签页隔离在 `$MANUAL_BROWSER_HOME/sessions/<session>/` 下。
-- 连接模式（默认 / `--profile` / `--isolated` / `--cdp`）与 `--seed` 在会话创建时绑定；对运行中的会话传入冲突配置会以退出码 `2`（`session_config_mismatch`）拒绝。
+- 连接模式（默认 / `--profile` / `--isolated` / `--cdp`）与 `--seed` 在会话创建时绑定。后续命令省略连接标志时会自动复用当前会话已绑定的模式；传入*不同*的连接模式或 `--seed` 会以退出码 `2`（`session_config_mismatch`）拒绝。
 - `--pace` 在同一会话内具有粘性：后续命令省略 `--pace` 会沿用当前节奏，传入 `--pace <preset>` 则会更新它。
+- 当会话当前未运行时，`status` 与 `close` 绝不会冷启动新的守护进程。
 - 在 `doctor` 的 JSON 输出中，来自 `DevToolsActivePort` 的原始 `ws_path` 会经过脱敏处理，仅输出布尔字段 `ws_path_present: true`。
+
+---
+
+## 相关文档
+
+- [AI Agent 工作流](/zh/guide/ai-agents) —— 在自有标签页上使用 `snapshot -i --delta` 与 `--json`。
+- [系统架构与洁净 CDP](/zh/reference/architecture) —— 守护进程锁与就绪标记、Unix 套接字哈希回退及版本一致性。
+- [CLI 命令与错误码](/zh/reference/cli) —— 参数、环境变量与错误恢复建议。
