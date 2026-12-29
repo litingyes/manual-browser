@@ -21,6 +21,12 @@
 
 There is no CLI flag to turn off human pacing on write commands. For reproducible tests, pass `--seed <u64>` when creating a session.
 
+<ArchifyDiagram
+  name="human-pacing-pipeline"
+  alt="L1 & L2 Human Pacing Pipeline"
+  caption="Zero-delay read commands bypass the pacing engine, navigation triggers bounded reading dwell, and write commands flow through visual scan, Minimum-Jerk trajectories, sensitive-input typo suppression, InputDriver, and HMM attention updates."
+/>
+
 ---
 
 ## L1: Motor Kinematics
@@ -68,6 +74,12 @@ $$
 ---
 
 ## L2: Cognitive Pacing & Attention HMM
+
+<ArchifyDiagram
+  name="attention-hmm-lifecycle"
+  alt="Attention HMM Lifecycle"
+  caption="3-state attention Markov chain transitioning after each action: brisk disables Idle and folds its probabilities into Browsing, while natural/careful enforce a single-shot bounded pause before returning to Browsing or Focused."
+/>
 
 - **Content-Aware Reading Dwell:** After `open` (and scaled down on `back`, `forward`, and `reload`), `manual-browser` counts readable words directly from the accessibility tree (Latin words plus CJK characters at `chars / 1.8`), divides by `260–420 WPM`, scales by pace and attention, and clamps to the preset bounds (`0.2–1.0 s`, `0.6–3.5 s`, or `1.2–6.0 s`).
 - **Pre-Click Visual Scan & Hesitation:** In `natural` (`30%` probability) and `careful` (`40%` probability), moves longer than `200 px` may briefly glance near a nearby heading before settling on the target and pausing before `mousedown`.

@@ -13,6 +13,12 @@
 | **临时隔离配置** | `--isolated` | 守护进程拥有 | 使用临时 `--user-data-dir` 启动 Chrome；`close` 后自动删除目录 |
 | **显式 CDP 端点** | `--cdp <port\|url>` | 外部进程拥有 | 直接连接 `ws://`/`wss://`，或从端口/`http://` 查询 `/json/version` |
 
+<ArchifyDiagram
+  name="connection-session-lifecycle"
+  alt="连接模式与守护进程会话生命周期"
+  caption="从参数互斥校验、冷启动锁与版本检测，到连接或启动 Chrome、锁定自有标签页、配置冲突拒绝、标签页守卫及安全分离清理的完整流程。"
+/>
+
 ### 1. 默认复用本地 Chrome
 
 不传任何连接参数时，`manual-browser` 会在操作系统的默认 Google Chrome 用户数据目录中查找 `DevToolsActivePort`：

@@ -21,6 +21,12 @@
 
 CLI 不提供跳过人类节奏的参数。如需在测试中复现轨迹与随机序列，可在创建会话时传入 `--seed <u64>`。
 
+<ArchifyDiagram
+  name="human-pacing-pipeline"
+  alt="L1 与 L2 拟人节奏处理流水线"
+  caption="只读命令零延迟直出，导航命令触发阅读停留，交互命令经视觉扫视、Minimum-Jerk 轨迹、敏感输入误触抑制、InputDriver 与三态 HMM 更新后返回结果。"
+/>
+
 ---
 
 ## L1：运动学与键鼠输入
@@ -68,6 +74,12 @@ $$
 ---
 
 ## L2：认知节奏与注意力 HMM
+
+<ArchifyDiagram
+  name="attention-hmm-lifecycle"
+  alt="注意力 HMM 状态机"
+  caption="每次动作结束后执行的三态注意力转移：brisk 禁用走神并入 Browsing，natural/careful 仅触发单次有界停顿后立即切回 Browsing 或 Focused。"
+/>
 
 - **内容感知阅读停留：** 在 `open`（以及按比例缩放后的 `back`、`forward`、`reload`）之后，引擎直接从无障碍树统计视口可读词数（拉丁词数加上按 `字符数 / 1.8` 折算的 CJK 字符），按 `260–420 WPM` 的阅读速度与当前节奏/注意力倍率计算停留时长，并钳制在预设区间内（`0.2–1.0 s` / `0.6–3.5 s` / `1.2–6.0 s`）。
 - **点击前视觉扫视与犹豫：** 在 `natural`（`30%` 概率）和 `careful`（`40%` 概率）下，长距离（`> 200 px`）点击前光标可能短暂掠过附近标题或中性锚点，再落入目标并停顿确认。

@@ -27,6 +27,7 @@ export default defineConfig({
           { text: 'Guide', link: '/guide/getting-started' },
           { text: 'CLI Reference', link: '/reference/cli' },
           { text: 'Architecture', link: '/reference/architecture' },
+          { text: 'Changelog', link: '/changelog' },
         ],
         sidebar: [
           {
@@ -43,6 +44,7 @@ export default defineConfig({
             items: [
               { text: 'CLI & Error Codes', link: '/reference/cli' },
               { text: 'Architecture & Clean CDP', link: '/reference/architecture' },
+              { text: 'Changelog', link: '/changelog' },
             ],
           },
         ],
@@ -62,6 +64,7 @@ export default defineConfig({
           { text: '指南', link: '/zh/guide/getting-started' },
           { text: 'CLI 参考', link: '/zh/reference/cli' },
           { text: '架构说明', link: '/zh/reference/architecture' },
+          { text: '更新日志', link: '/zh/changelog' },
         ],
         sidebar: [
           {
@@ -78,6 +81,7 @@ export default defineConfig({
             items: [
               { text: 'CLI 命令与错误码', link: '/zh/reference/cli' },
               { text: '系统架构与洁净 CDP', link: '/zh/reference/architecture' },
+              { text: '更新日志', link: '/zh/changelog' },
             ],
           },
         ],

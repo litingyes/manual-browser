@@ -2,18 +2,11 @@
 
 `manual-browser` is built as a single Rust crate (`manual-browser`) with strict internal module boundaries, producing both a short-lived CLI client and a persistent session daemon in the same binary (`manual-browser` / `mb`).
 
-```text
-CLI client (manual-browser / mb)
-   │  newline-delimited JSON over Unix socket (0600) or localhost TCP + auth token (Windows)
-   ▼
-Persistent Session Daemon (`__daemon`)
-   ├── SessionRuntime (serialized per-session Mutex)
-   ├── HumanEngine (`src/human/`) ──► InputDriver trait ──► CdpInputDriver
-   ├── SnapshotStore & Guard (`src/snapshot/`)
-   └── CdpClient (`src/cdp/`) ──► Flattened WebSocket Multiplexer
-          ├── Main Page Session (Target, Page, Accessibility, DOM, Input, Network, Emulation, Browser)
-          └── Child OOPIF Sessions (`Target.setAutoAttach { flatten: true }`)
-```
+<ArchifyDiagram
+  name="system-architecture"
+  alt="manual-browser System Architecture & Clean CDP Boundary"
+  caption="End-to-end process boundaries linking the CLI client, persistent session daemon (__daemon), clean CDP gate (8 allowed domains, zero Runtime.*), local state directory, and owned Chrome tabs."
+/>
 
 ---
 
@@ -41,6 +34,12 @@ Every outbound CDP call passes through `CdpClient::send()`, which enforces `vali
 ---
 
 ## Cross-Origin OOPIFs & Two-Stage Pre-Action Guard (`src/snapshot`)
+
+<ArchifyDiagram
+  name="oopif-pre-action-guard"
+  alt="OOPIF Two-Stage Pre-Action Guard & Input Routing"
+  caption="Pure-CDP drift resolution, pulsed scrolling into the viewport band, two-stage DOM.getNodeForLocation hit-testing across parent and OOPIF sessions, and top-level pointer routing."
+/>
 
 1. **Frame Session Tree:** On target attach, `manual-browser` enables `Page`, `DOM`, `Accessibility`, `Target.setDiscoverTargets`, and recursive `Target.setAutoAttach { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }`. Each `iframe` target reported via `Target.attachedToTarget` gets its own `DOM.enable` and `Accessibility.enable` (never `Runtime.enable`).
 2. **Coordinate Translation:** For every child frame, `DOM.getFrameOwner { frameId }` and `DOM.getBoxModel` on the parent session compute cumulative `(offset_x, offset_y)` and clipping bounds up to the top-level viewport.

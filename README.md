@@ -2,7 +2,7 @@
 
 > **Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.**
 
-[English Docs](https://litingyes.github.io/manual-browser/) · [简体中文文档](https://litingyes.github.io/manual-browser/zh/) · [CLI Reference](https://litingyes.github.io/manual-browser/reference/cli)
+[English Docs](https://litingyes.github.io/manual-browser/) · [简体中文文档](https://litingyes.github.io/manual-browser/zh/) · [CLI Reference](https://litingyes.github.io/manual-browser/reference/cli) · [Changelog](https://litingyes.github.io/manual-browser/changelog)
 
 `manual-browser` (short alias `mb`) is a Rust CLI and persistent session daemon that drives your real local Google Chrome over a clean Chrome DevTools Protocol (CDP) client—combining natural L1 motor kinematics, L2 cognitive reading dwell, and compact `@eN` accessibility snapshots without `Runtime.enable` or page script injection.
 
@@ -96,6 +96,17 @@ Read operations (`snapshot`, `get`, `screenshot --annotate`, `status`, `tab list
 
 ---
 
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/public/diagrams/en/system-architecture-dark.svg">
+  <img alt="manual-browser System Architecture & Clean CDP Boundary" src="./docs/public/diagrams/en/system-architecture-light.svg">
+</picture>
+
+*Process boundaries connecting the CLI client, persistent session daemon (`__daemon`), clean CDP gate (8 allowed domains, zero `Runtime.*`), local state directory, and owned Chrome tabs. [Open interactive diagram ↗](https://litingyes.github.io/manual-browser/diagrams/en/system-architecture.html)*
+
+---
+
 ## Documentation
 
 Published online at https://litingyes.github.io/manual-browser/:
@@ -107,6 +118,7 @@ Published online at https://litingyes.github.io/manual-browser/:
 - [AI Agent Workflows](https://litingyes.github.io/manual-browser/guide/ai-agents)
 - [CLI Reference & Error Codes](https://litingyes.github.io/manual-browser/reference/cli)
 - [Architecture & Clean CDP](https://litingyes.github.io/manual-browser/reference/architecture)
+- [Changelog](https://litingyes.github.io/manual-browser/changelog)
 - [简体中文文档](https://litingyes.github.io/manual-browser/zh/)
 
 ### Local Docs Preview

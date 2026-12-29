@@ -19,6 +19,12 @@ manual-browser skills get core
 
 ## 推荐工作流循环
 
+<ArchifyDiagram
+  name="ai-agent-loop"
+  alt="AI Agent 浏览器操作闭环"
+  caption="覆盖导航、零延迟快照、可选离屏标注截图、受保护拟人交互、增量差异观察与 tab_gone / stale_ref / occluded 结构化恢复的完整闭环。"
+/>
+
 1. **导航：** `manual-browser --json open <url>`
 2. **观察：** `manual-browser --json snapshot -i`
 3. **操作：** `manual-browser --json click @e1` 或 `manual-browser --json fill @e2 "query"`

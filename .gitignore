@@ -1,4 +1,5 @@
 .superpowers/
+.archify/
 docs/superpowers/
 target/
 node_modules/

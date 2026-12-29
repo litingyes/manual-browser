@@ -1,0 +1,67 @@
+.archify-diagram {
+  margin: 1.25rem 0;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--vp-c-bg-soft);
+}
+
+.archify-diagram-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.625rem 0.9rem;
+  border-bottom: 1px solid var(--vp-c-divider);
+  background: var(--vp-c-bg-alt);
+  font-size: 0.875rem;
+}
+
+.archify-diagram-title {
+  font-weight: 600;
+  color: var(--vp-c-text-1);
+}
+
+.archify-diagram-link {
+  flex-shrink: 0;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--vp-c-brand-1);
+  text-decoration: none;
+}
+
+.archify-diagram-link:hover {
+  text-decoration: underline;
+}
+
+.archify-diagram-stage {
+  padding: 0.5rem;
+  background: var(--vp-c-bg);
+}
+
+.archify-img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.archify-img-dark {
+  display: none;
+}
+
+:root.dark .archify-img-light {
+  display: none;
+}
+
+:root.dark .archify-img-dark {
+  display: block;
+}
+
+.archify-diagram-caption {
+  padding: 0.625rem 0.9rem;
+  border-top: 1px solid var(--vp-c-divider);
+  background: var(--vp-c-bg-alt);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--vp-c-text-2);
+}

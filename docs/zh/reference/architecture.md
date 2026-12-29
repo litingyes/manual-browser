@@ -2,18 +2,11 @@
 
 `manual-browser` 采用单一 Rust Crate（`manual-browser`）配合严格的内部模块边界构建，同一个二进制文件既充当短生命周期 CLI 客户端，也充当后台会话守护进程（`manual-browser` / `mb`）。
 
-```text
-CLI 客户端（manual-browser / mb）
-   │  Unix 域套接字（0600）或 Windows 本地 TCP + 256-bit 随机令牌（按行分隔 JSON）
-   ▼
-持久化会话守护进程（`__daemon`）
-   ├── SessionRuntime（单会话串行互斥锁）
-   ├── HumanEngine（`src/human/`）──► InputDriver trait ──► CdpInputDriver
-   ├── SnapshotStore 与预校验守卫（`src/snapshot/`）
-   └── CdpClient（`src/cdp/`）──► 扁平化多路复用 WebSocket 客户端
-          ├── 主页面会话（Target, Page, Accessibility, DOM, Input, Network, Emulation, Browser）
-          └── 子 OOPIF 会话（`Target.setAutoAttach { flatten: true }`）
-```
+<ArchifyDiagram
+  name="system-architecture"
+  alt="manual-browser 系统架构与洁净 CDP 边界"
+  caption="展示 CLI 客户端、持久化会话守护进程（__daemon）、洁净 CDP 守卫（仅放行 8 个域、严禁 Runtime.*）、本地状态目录以及仅限自有标签页的 Chrome 进程边界。"
+/>
 
 ---
 
@@ -41,6 +34,12 @@ CLI 客户端（manual-browser / mb）
 ---
 
 ## 跨域 OOPIF 与两阶段动作前守卫（`src/snapshot`）
+
+<ArchifyDiagram
+  name="oopif-pre-action-guard"
+  alt="OOPIF 两阶段动作前守卫与输入分发"
+  caption="基于纯 CDP 的漂移与裁剪坐标换算、脉冲滚入视口、父/子会话两阶段 DOM.getNodeForLocation 遮挡校验以及顶层视口统一输入路由。"
+/>
 
 1. **Frame 会话树：** 附加页面目标后，自动开启 `Page`、`DOM`、`Accessibility`、`Target.setDiscoverTargets` 以及递归 `Target.setAutoAttach { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }`。通过 `Target.attachedToTarget` 捕获到的每个 `iframe` 目标都会独立启用 `DOM.enable` 和 `Accessibility.enable`（绝不启用 `Runtime.enable`）。
 2. **坐标偏移与裁剪转换：** 对每个子帧在父会话上调用 `DOM.getFrameOwner { frameId }` 与 `DOM.getBoxModel`，逐级累加 `(offset_x, offset_y)` 并计算裁剪矩形，把所有元素边界统一换算到顶层 CSS 视口坐标系。

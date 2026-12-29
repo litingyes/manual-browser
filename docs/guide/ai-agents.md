@@ -19,6 +19,12 @@ Using `skills get core` keeps your agent's prompt synchronized with the exact CL
 
 ## Recommended Agent Loop
 
+<ArchifyDiagram
+  name="ai-agent-loop"
+  alt="AI Agent Browser Loop"
+  caption="Core agent observe–act–delta cycle with optional zero-DOM annotated screenshots and structured recovery paths for tab_gone, stale_ref, and occluded errors."
+/>
+
 1. **Navigate:** `manual-browser --json open <url>`
 2. **Observe:** `manual-browser --json snapshot -i`
 3. **Act:** `manual-browser --json click @e1` or `manual-browser --json fill @e2 "query"`

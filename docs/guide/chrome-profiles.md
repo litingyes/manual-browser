@@ -13,6 +13,12 @@ Passing more than one of `--profile`, `--isolated`, or `--cdp` fails immediately
 | **Ephemeral Isolated** | `--isolated` | Daemon owned | Launches Chrome with a temporary `--user-data-dir`; deleted on `close` |
 | **Explicit CDP** | `--cdp <port\|url>` | Externally owned | Connects to `ws://`/`wss://` directly or resolves `/json/version` from HTTP/port |
 
+<ArchifyDiagram
+  name="connection-session-lifecycle"
+  alt="Connection Modes & Daemon Session Lifecycle"
+  caption="Full lifecycle from CLI flag validation and daemon cold-spawn locking through Chrome attach/launch, target pinning, config drift rejection, tab guards, and safe detach or cleanup."
+/>
+
 ### 1. Default Live Profile Reuse
 
 When no connection flags are supplied, `manual-browser` locates `DevToolsActivePort` in your OS default Google Chrome User Data directory:
