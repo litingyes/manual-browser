@@ -2,12 +2,16 @@
 
 Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.
 
+Commands are available as both `manual-browser` and the short alias `mb`.
+
 ## Standard Workflow
 
 1. **Navigate**: `manual-browser open <url>` (alias `goto`)
 2. **Observe**: `manual-browser snapshot -i` to inspect interactive `@eN` refs and page structure
-3. **Act**: `manual-browser click @e1`, `fill @e2 "query"`, `press Enter`, `scroll down 400`
+3. **Act**: `manual-browser click @e1`, `fill @e2 "query"`, `type @e2 " more"`, `press Enter`, `scroll down 400`
 4. **Re-observe**: `manual-browser snapshot -i --delta` to inspect only what changed
+
+`fill` clicks to focus, selects all, clears existing text, and human-types the replacement. `type` clicks to focus and appends text.
 
 Prefer `--json` for structured machine output (`{ ok, data, meta }` / `{ ok: false, error }`).
 
@@ -18,17 +22,21 @@ Prefer `--json` for structured machine output (`{ ok, data, meta }` / `{ ok: fal
 - **`--isolated`**: launches an ephemeral Chrome profile cleaned up on `close`.
 - **`--cdp <port|url>`**: connects to an explicit CDP endpoint.
 
+Keep one session cleanly configured; use `manual-browser close` (or `--all`) when finished, or `close --keep-tab` to detach while leaving externally owned tabs open.
+
 ## Pace Presets (`--pace`)
 
 - `brisk`: faster human pacing for trusted/local workflows.
 - `natural` (default): balanced Fitts's Law kinematics, log-normal typing, and reading dwell.
 - `careful`: slower confirmation pauses and cautious pacing.
 
-`--pace` is sticky per `--session`. Use `snapshot`, `get`, `screenshot --annotate`, and `tab list` freely — read commands incur zero artificial delay.
+`--pace` is sticky per `--session` — omit it on subsequent commands to preserve the active pace. Read commands (`snapshot`, `get`, `screenshot --annotate`, `status`, `tab list`, `doctor`, `skills`) incur zero artificial delay.
 
 ## Error Recovery
 
 - `chrome_remote_debugging_disabled`: ask the user to enable `chrome://inspect/#remote-debugging` in Chrome, or use `--profile` / `--isolated`, or run `manual-browser doctor`.
+- `profile_in_use`: close the other session or Chrome process holding the profile, or choose a different `--profile` / `--session`.
+- `session_config_mismatch`: the running session is bound to another connection mode or `--seed`; switch `--session` or run `close` first.
 - `stale_ref` / `unknown_ref`: the element moved, detached, or became hidden. Re-run `manual-browser snapshot -i`.
 - `occluded`: another element (e.g., modal or banner) covers the target. Inspect `snapshot -i` or `screenshot --annotate`, dismiss the overlay, and retry.
 - `tab_gone`: the pinned tab was closed. Open or select another owned tab with `tab new` / `tab use`, or run `close` to reset the session.

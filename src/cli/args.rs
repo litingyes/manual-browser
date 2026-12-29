@@ -1,0 +1,659 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use crate::config::{ConnectionMode, PacePreset, SessionId};
+use crate::daemon::{DaemonCommand, GetKind, ScrollDirection};
+use crate::error::{AppError, ErrorCode};
+
+pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 1_800;
+
+/// Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.
+#[derive(Debug, Parser)]
+#[command(
+    name = "manual-browser",
+    version,
+    about = "Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.",
+    propagate_version = false
+)]
+pub struct Cli {
+    /// Session name isolating daemon state, pinned tab, and virtual cursor.
+    #[arg(
+        long,
+        global = true,
+        env = "MANUAL_BROWSER_SESSION",
+        default_value = "default"
+    )]
+    pub session: String,
+
+    /// Behavioral pacing preset (sticky per session; defaults to `natural` for new sessions).
+    #[arg(long, global = true, env = "MANUAL_BROWSER_PACE", value_enum)]
+    pub pace: Option<PacePresetArg>,
+
+    /// Launch an isolated persistent Chrome profile by name or directory path.
+    #[arg(long, global = true, env = "MANUAL_BROWSER_PROFILE")]
+    pub profile: Option<String>,
+
+    /// Launch an ephemeral isolated Chrome profile deleted on `close`.
+    #[arg(long, global = true)]
+    pub isolated: bool,
+
+    /// Connect to an explicit CDP port, http:// URL, or ws:// / wss:// URL.
+    #[arg(long, global = true)]
+    pub cdp: Option<String>,
+
+    /// Explicit path to the Google Chrome executable.
+    #[arg(long, global = true, env = "MANUAL_BROWSER_CHROME_PATH")]
+    pub chrome_path: Option<PathBuf>,
+
+    /// Timeout in milliseconds while connecting to or launching Chrome.
+    #[arg(long, global = true, default_value_t = DEFAULT_CONNECT_TIMEOUT_MS)]
+    pub connect_timeout: u64,
+
+    /// Timeout in milliseconds for command execution and `wait --text`.
+    #[arg(long, global = true, default_value_t = DEFAULT_TIMEOUT_MS)]
+    pub timeout: u64,
+
+    /// Deterministic RNG seed bound at session creation.
+    #[arg(long, global = true)]
+    pub seed: Option<u64>,
+
+    /// Emit machine-readable JSON output envelope.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PacePresetArg {
+    Brisk,
+    Natural,
+    Careful,
+}
+
+impl From<PacePresetArg> for PacePreset {
+    fn from(value: PacePresetArg) -> Self {
+        match value {
+            PacePresetArg::Brisk => Self::Brisk,
+            PacePresetArg::Natural => Self::Natural,
+            PacePresetArg::Careful => Self::Careful,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum GetKindArg {
+    Url,
+    Title,
+    Text,
+    Value,
+    Attr,
+    Box,
+}
+
+impl From<GetKindArg> for GetKind {
+    fn from(value: GetKindArg) -> Self {
+        match value {
+            GetKindArg::Url => Self::Url,
+            GetKindArg::Title => Self::Title,
+            GetKindArg::Text => Self::Text,
+            GetKindArg::Value => Self::Value,
+            GetKindArg::Attr => Self::Attr,
+            GetKindArg::Box => Self::Box,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ScrollDirectionArg {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl From<ScrollDirectionArg> for ScrollDirection {
+    fn from(value: ScrollDirectionArg) -> Self {
+        match value {
+            ScrollDirectionArg::Up => Self::Up,
+            ScrollDirectionArg::Down => Self::Down,
+            ScrollDirectionArg::Left => Self::Left,
+            ScrollDirectionArg::Right => Self::Right,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Navigate the pinned tab to a URL (with L2 reading dwell).
+    #[command(alias = "goto")]
+    Open {
+        /// Target URL to navigate to.
+        url: String,
+    },
+    /// Navigate back in tab history.
+    Back,
+    /// Navigate forward in tab history.
+    Forward,
+    /// Reload the pinned tab.
+    Reload {
+        /// Bypass browser cache while reloading.
+        #[arg(long)]
+        ignore_cache: bool,
+    },
+    /// Capture a compact accessibility-tree snapshot with `@eN` refs.
+    Snapshot {
+        /// Include only interactive elements and minimal landmark/heading context.
+        #[arg(short = 'i', long = "interactive")]
+        interactive: bool,
+        /// Return only line diffs relative to the previous snapshot.
+        #[arg(long)]
+        delta: bool,
+        /// Maximum tree depth to include.
+        #[arg(long)]
+        max_depth: Option<usize>,
+    },
+    /// Read page or element metadata with zero artificial delay.
+    Get {
+        /// Property to inspect (`url`, `title`, `text`, `value`, `attr`, `box`).
+        #[arg(value_enum)]
+        kind: GetKindArg,
+        /// Target element ref (e.g. `@e1`) for element-scoped properties.
+        ref_id: Option<String>,
+        /// Attribute name when `kind` is `attr`.
+        attr: Option<String>,
+    },
+    /// Capture a viewport or full-page PNG screenshot without DOM injection.
+    Screenshot {
+        /// Optional destination PNG path; defaults to `$MANUAL_BROWSER_HOME/screenshots/...`.
+        path: Option<PathBuf>,
+        /// Capture beyond the current viewport.
+        #[arg(long)]
+        full_page: bool,
+        /// Draw offscreen `@eN` bounding boxes and labels directly onto the PNG buffer.
+        #[arg(long)]
+        annotate: bool,
+    },
+    /// Move smoothly to `@ref`, verify visibility/occlusion, and left-click.
+    Click {
+        /// Target element ref (e.g. `@e1`).
+        ref_id: String,
+    },
+    /// Move smoothly to `@ref`, verify visibility/occlusion, and double-click.
+    Dblclick {
+        /// Target element ref (e.g. `@e1`).
+        ref_id: String,
+    },
+    /// Move smoothly to `@ref` and settle hover state.
+    Hover {
+        /// Target element ref (e.g. `@e1`).
+        ref_id: String,
+    },
+    /// Click `@ref`, select all, clear, and human-type text.
+    Fill {
+        /// Target element ref (e.g. `@e1`).
+        ref_id: String,
+        /// Replacement text to enter.
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
+    /// Click `@ref` and append text using human typing cadence.
+    Type {
+        /// Target element ref (e.g. `@e1`).
+        ref_id: String,
+        /// Text to append.
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
+    /// Press a key or modifier chord (e.g. `Enter`, `Control+a`).
+    Press {
+        /// Key name or chord.
+        key: String,
+    },
+    /// Emit pulsed mouse wheel scroll bursts.
+    Scroll {
+        /// Scroll direction.
+        #[arg(value_enum)]
+        direction: ScrollDirectionArg,
+        /// Distance in CSS pixels (defaults to 500).
+        px: Option<f64>,
+    },
+    /// Wait for a fixed duration in milliseconds or until text appears in the AX tree.
+    Wait(WaitArgs),
+    /// Manage tabs owned by this session.
+    Tab {
+        #[command(subcommand)]
+        action: TabCommand,
+    },
+    /// Inspect active session daemon state.
+    Status,
+    /// Close the current session (or all active sessions with `--all`).
+    Close {
+        /// Close all active sessions under `$MANUAL_BROWSER_HOME`.
+        #[arg(long)]
+        all: bool,
+        /// Keep owned tabs open when detaching from externally owned Chrome.
+        #[arg(long)]
+        keep_tab: bool,
+    },
+    /// Diagnose local Chrome binary, remote debugging status, home directory, and active sessions.
+    Doctor,
+    /// Inspect embedded version-matched agent skill documents.
+    Skills {
+        #[command(subcommand)]
+        action: SkillsCommand,
+    },
+    /// Internal detached daemon entry point.
+    #[command(name = "__daemon", hide = true)]
+    Daemon {
+        /// Idle shutdown timeout in seconds (0 disables idle shutdown).
+        #[arg(
+            long,
+            env = "MANUAL_BROWSER_IDLE_TIMEOUT_SECS",
+            default_value_t = DEFAULT_IDLE_TIMEOUT_SECS
+        )]
+        idle_timeout_secs: u64,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct WaitArgs {
+    /// Duration to wait in milliseconds.
+    pub ms: Option<u64>,
+    /// Poll AX tree until this substring appears.
+    #[arg(long)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TabCommand {
+    /// List live tabs owned by this session.
+    List,
+    /// Open a new owned tab (and dedicated window when attached to external Chrome).
+    New {
+        /// Optional initial URL to load.
+        url: Option<String>,
+    },
+    /// Switch the pinned tab to an owned `targetId` or numeric index.
+    Use {
+        /// Owned target ID or index from `tab list`.
+        target: String,
+    },
+    /// Close an owned tab (defaults to the active pinned tab).
+    Close {
+        /// Optional owned target ID to close.
+        target_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillsCommand {
+    /// List embedded agent skills.
+    List,
+    /// Print an embedded agent skill markdown document.
+    Get {
+        /// Skill name (e.g. `core`).
+        name: String,
+    },
+}
+
+/// Parses CLI arguments from an arbitrary iterator.
+pub fn parse_from<I, T>(iter: I) -> Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    Cli::try_parse_from(iter)
+}
+
+/// Validates `--profile` / `--isolated` / `--cdp` and returns `(explicit_mode, effective_mode)`.
+///
+/// `explicit_mode` is `None` when no connection flag was passed so follow-up commands reuse the
+/// running session's bound connection mode without triggering `session_config_mismatch`.
+pub fn resolve_connection_mode(
+    cli: &Cli,
+) -> Result<(Option<ConnectionMode>, ConnectionMode), AppError> {
+    let effective =
+        ConnectionMode::from_flags(cli.profile.as_deref(), cli.isolated, cli.cdp.as_deref())?;
+    let has_explicit = cli.profile.is_some() || cli.isolated || cli.cdp.is_some();
+    let explicit = if has_explicit {
+        Some(effective.clone())
+    } else {
+        None
+    };
+    Ok((explicit, effective))
+}
+
+/// Parses and validates `--session`.
+pub fn resolve_session_id(cli: &Cli) -> Result<SessionId, AppError> {
+    SessionId::parse(&cli.session)
+}
+
+/// Returns the explicit `--pace` preset if provided (preserving sticky session pace when omitted).
+pub fn resolve_explicit_pace(cli: &Cli) -> Option<PacePreset> {
+    cli.pace.map(Into::into)
+}
+
+/// Converts a daemon-backed CLI subcommand into its validated [`DaemonCommand`].
+pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
+    let cmd = match &cli.command {
+        Commands::Open { url } => DaemonCommand::Open { url: url.clone() },
+        Commands::Back => DaemonCommand::Back,
+        Commands::Forward => DaemonCommand::Forward,
+        Commands::Reload { ignore_cache } => DaemonCommand::Reload {
+            ignore_cache: *ignore_cache,
+        },
+        Commands::Snapshot {
+            interactive,
+            delta,
+            max_depth,
+        } => DaemonCommand::Snapshot {
+            interactive_only: *interactive,
+            delta: *delta,
+            max_depth: *max_depth,
+        },
+        Commands::Get { kind, ref_id, attr } => {
+            let kind: GetKind = (*kind).into();
+            validate_get_args(kind, ref_id.as_deref(), attr.as_deref())?;
+            DaemonCommand::Get {
+                kind,
+                ref_id: ref_id.clone(),
+                attr: attr.clone(),
+            }
+        }
+        Commands::Screenshot {
+            path,
+            full_page,
+            annotate,
+        } => DaemonCommand::Screenshot {
+            path: path.clone(),
+            full_page: *full_page,
+            annotate: *annotate,
+        },
+        Commands::Click { ref_id } => DaemonCommand::Click {
+            ref_id: ref_id.clone(),
+        },
+        Commands::Dblclick { ref_id } => DaemonCommand::DblClick {
+            ref_id: ref_id.clone(),
+        },
+        Commands::Hover { ref_id } => DaemonCommand::Hover {
+            ref_id: ref_id.clone(),
+        },
+        Commands::Fill { ref_id, text } => DaemonCommand::Fill {
+            ref_id: ref_id.clone(),
+            text: text.clone(),
+        },
+        Commands::Type { ref_id, text } => DaemonCommand::Type {
+            ref_id: ref_id.clone(),
+            text: text.clone(),
+        },
+        Commands::Press { key } => DaemonCommand::Press { key: key.clone() },
+        Commands::Scroll { direction, px } => {
+            if let Some(val) = px {
+                if !val.is_finite() || *val < 0.0 {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgs,
+                        format!("scroll distance must be a non-negative finite number, got {val}"),
+                    ));
+                }
+            }
+            DaemonCommand::Scroll {
+                direction: (*direction).into(),
+                px: *px,
+            }
+        }
+        Commands::Wait(args) => match (args.ms, args.text.as_deref()) {
+            (Some(ms), None) => DaemonCommand::Wait {
+                ms: Some(ms),
+                text: None,
+                timeout_ms: None,
+            },
+            (None, Some(text)) => {
+                if text.is_empty() {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgs,
+                        "`wait --text` cannot be empty",
+                    ));
+                }
+                DaemonCommand::Wait {
+                    ms: None,
+                    text: Some(text.to_string()),
+                    timeout_ms: Some(cli.timeout),
+                }
+            }
+            (Some(_), Some(_)) => {
+                return Err(AppError::new(
+                    ErrorCode::InvalidArgs,
+                    "cannot specify both <ms> and --text for `wait`",
+                )
+                .with_hint("Use either `manual-browser wait <ms>` or `manual-browser wait --text <substr>`."));
+            }
+            (None, None) => {
+                return Err(AppError::new(
+                    ErrorCode::InvalidArgs,
+                    "`wait` requires either <ms> or --text <substr>",
+                )
+                .with_hint("Use either `manual-browser wait <ms>` or `manual-browser wait --text <substr>`."));
+            }
+        },
+        Commands::Tab { action } => match action {
+            TabCommand::List => DaemonCommand::TabList,
+            TabCommand::New { url } => DaemonCommand::TabNew { url: url.clone() },
+            TabCommand::Use { target } => DaemonCommand::TabUse {
+                target: target.clone(),
+            },
+            TabCommand::Close { target_id } => DaemonCommand::TabClose {
+                target_id: target_id.clone(),
+            },
+        },
+        Commands::Status => DaemonCommand::Status,
+        Commands::Close { all, keep_tab } => {
+            if *all {
+                if *keep_tab {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgs,
+                        "`--keep-tab` cannot be combined with `--all`",
+                    ));
+                }
+                return Ok(None);
+            }
+            DaemonCommand::Close {
+                keep_tab: *keep_tab,
+            }
+        }
+        Commands::Doctor | Commands::Skills { .. } | Commands::Daemon { .. } => return Ok(None),
+    };
+    Ok(Some(cmd))
+}
+
+fn validate_get_args(
+    kind: GetKind,
+    ref_id: Option<&str>,
+    attr: Option<&str>,
+) -> Result<(), AppError> {
+    match kind {
+        GetKind::Url | GetKind::Title => {
+            if ref_id.is_some() || attr.is_some() {
+                return Err(AppError::new(
+                    ErrorCode::InvalidArgs,
+                    format!("`get {:?}` does not accept extra arguments", kind)
+                        .to_ascii_lowercase(),
+                )
+                .with_hint("Usage: manual-browser get url | manual-browser get title"));
+            }
+        }
+        GetKind::Text | GetKind::Value | GetKind::Box => {
+            if ref_id.is_none_or(|s| s.is_empty()) {
+                return Err(AppError::new(
+                    ErrorCode::InvalidArgs,
+                    "`get` for this property requires a <@ref>",
+                )
+                .with_hint("Usage: manual-browser get <text|value|box> <@ref>"));
+            }
+            if attr.is_some() {
+                return Err(AppError::new(
+                    ErrorCode::InvalidArgs,
+                    "unexpected extra argument after <@ref>",
+                )
+                .with_hint("Usage: manual-browser get <text|value|box> <@ref>"));
+            }
+        }
+        GetKind::Attr => {
+            if ref_id.is_none_or(|s| s.is_empty()) || attr.is_none_or(|s| s.is_empty()) {
+                return Err(AppError::new(
+                    ErrorCode::InvalidArgs,
+                    "`get attr` requires both <@ref> and <attr>",
+                )
+                .with_hint("Usage: manual-browser get attr <@ref> <attr>"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConnectionMode, PacePreset};
+
+    #[test]
+    fn test_cli_parses_all_v01_commands_and_rejects_instant_flag() {
+        let valid_cases: &[&[&str]] = &[
+            &["manual-browser", "open", "https://example.com"],
+            &["manual-browser", "goto", "https://example.com"],
+            &["manual-browser", "back"],
+            &["manual-browser", "forward"],
+            &["manual-browser", "reload"],
+            &["manual-browser", "snapshot", "-i", "--delta"],
+            &[
+                "manual-browser",
+                "snapshot",
+                "--interactive",
+                "--max-depth",
+                "4",
+            ],
+            &["manual-browser", "get", "url"],
+            &["manual-browser", "get", "title"],
+            &["manual-browser", "get", "text", "@e1"],
+            &["manual-browser", "get", "value", "@e2"],
+            &["manual-browser", "get", "attr", "@e1", "href"],
+            &["manual-browser", "get", "box", "@e1"],
+            &["manual-browser", "screenshot", "--annotate"],
+            &[
+                "manual-browser",
+                "screenshot",
+                "/tmp/out.png",
+                "--full-page",
+                "--annotate",
+            ],
+            &["manual-browser", "click", "@e1"],
+            &["manual-browser", "dblclick", "@e1"],
+            &["manual-browser", "hover", "@e1"],
+            &["manual-browser", "fill", "@e2", "hi"],
+            &["manual-browser", "fill", "@e2", "-42"],
+            &["manual-browser", "type", "@e2", "hi"],
+            &["manual-browser", "press", "Control+a"],
+            &["manual-browser", "scroll", "down", "400"],
+            &["manual-browser", "wait", "--text", "Ready"],
+            &["manual-browser", "wait", "250"],
+            &["manual-browser", "tab", "list"],
+            &["manual-browser", "tab", "new", "https://example.com"],
+            &["manual-browser", "tab", "use", "0"],
+            &["manual-browser", "tab", "close"],
+            &["manual-browser", "status"],
+            &["manual-browser", "close", "--keep-tab"],
+            &["manual-browser", "close", "--all"],
+            &["manual-browser", "doctor"],
+            &["manual-browser", "skills", "list"],
+            &["manual-browser", "skills", "get", "core"],
+            &[
+                "manual-browser",
+                "--pace",
+                "brisk",
+                "--isolated",
+                "--json",
+                "open",
+                "https://example.com",
+            ],
+            &[
+                "manual-browser",
+                "__daemon",
+                "--session",
+                "default",
+                "--pace",
+                "natural",
+                "--idle-timeout-secs",
+                "1800",
+            ],
+        ];
+
+        for args in valid_cases {
+            let parsed = parse_from(*args).unwrap_or_else(|err| {
+                panic!("expected args {args:?} to parse cleanly, got: {err}")
+            });
+            let _ = to_daemon_command(&parsed).unwrap_or_else(|err| {
+                panic!("expected args {args:?} to validate cleanly, got: {err}")
+            });
+        }
+
+        // Omitting --pace must keep it as None so sticky session pace is never overwritten.
+        let default_pace_cli = parse_from(["manual-browser", "status"]).unwrap();
+        assert_eq!(default_pace_cli.pace, None);
+        assert_eq!(resolve_explicit_pace(&default_pace_cli), None);
+        assert_eq!(
+            resolve_connection_mode(&default_pace_cli).unwrap(),
+            (None, ConnectionMode::DefaultReuse)
+        );
+
+        let brisk_cli = parse_from(["manual-browser", "--pace", "brisk", "click", "@e1"]).unwrap();
+        assert_eq!(resolve_explicit_pace(&brisk_cli), Some(PacePreset::Brisk));
+
+        let iso_cli = parse_from(["manual-browser", "--isolated", "status"]).unwrap();
+        assert_eq!(
+            resolve_connection_mode(&iso_cli).unwrap(),
+            (Some(ConnectionMode::Isolated), ConnectionMode::Isolated)
+        );
+
+        // --instant must never exist.
+        assert!(parse_from(["manual-browser", "--instant", "status"]).is_err());
+        assert!(parse_from(["manual-browser", "click", "@e1", "--instant"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_rejects_conflicting_connection_flags() {
+        let c1 =
+            parse_from(["manual-browser", "--profile", "foo", "--isolated", "status"]).unwrap();
+        let err1 = resolve_connection_mode(&c1).unwrap_err();
+        assert_eq!(err1.exit_code(), 2);
+
+        let c2 = parse_from(["manual-browser", "--isolated", "--cdp", "9222", "status"]).unwrap();
+        let err2 = resolve_connection_mode(&c2).unwrap_err();
+        assert_eq!(err2.exit_code(), 2);
+    }
+
+    #[test]
+    fn test_cli_validates_get_wait_and_close_combinations() {
+        let missing_attr = parse_from(["manual-browser", "get", "attr", "@e1"]).unwrap();
+        assert_eq!(to_daemon_command(&missing_attr).unwrap_err().exit_code(), 2);
+
+        let extra_url_arg = parse_from(["manual-browser", "get", "url", "@e1"]).unwrap();
+        assert_eq!(
+            to_daemon_command(&extra_url_arg).unwrap_err().exit_code(),
+            2
+        );
+
+        let empty_wait = parse_from(["manual-browser", "wait"]).unwrap();
+        assert_eq!(to_daemon_command(&empty_wait).unwrap_err().exit_code(), 2);
+
+        let dual_wait = parse_from(["manual-browser", "wait", "100", "--text", "ok"]).unwrap();
+        assert_eq!(to_daemon_command(&dual_wait).unwrap_err().exit_code(), 2);
+
+        let bad_close = parse_from(["manual-browser", "close", "--all", "--keep-tab"]).unwrap();
+        assert_eq!(to_daemon_command(&bad_close).unwrap_err().exit_code(), 2);
+    }
+}

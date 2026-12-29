@@ -53,6 +53,14 @@ fn build_key_params(event_type: &str, key: &KeySpec, include_text: bool) -> Valu
             params["text"] = json!(text);
         }
     }
+    // macOS Chrome ignores synthetic Meta+a without an explicit CDP editing command.
+    if cfg!(target_os = "macos")
+        && event_type == "rawKeyDown"
+        && key.modifiers == MOD_META
+        && key.code == "KeyA"
+    {
+        params["commands"] = json!(["selectAll"]);
+    }
     params
 }
 
@@ -212,5 +220,31 @@ mod tests {
         let enter_char = build_key_params("char", &enter, true);
         assert_eq!(enter_char["text"], "\r");
         assert_eq!(enter_char["windowsVirtualKeyCode"], 13);
+
+        let meta_a = KeySpec {
+            key: "a".to_string(),
+            code: "KeyA".to_string(),
+            text: None,
+            modifiers: MOD_META,
+            windows_virtual_key_code: Some(65),
+        };
+        let meta_a_down = build_key_params("rawKeyDown", &meta_a, false);
+        let meta_a_up = build_key_params("keyUp", &meta_a, false);
+        if cfg!(target_os = "macos") {
+            assert_eq!(meta_a_down["commands"], json!(["selectAll"]));
+        } else {
+            assert!(meta_a_down.get("commands").is_none());
+        }
+        assert!(meta_a_up.get("commands").is_none());
+
+        let meta_shift_a = KeySpec {
+            modifiers: MOD_META | MOD_SHIFT,
+            ..meta_a
+        };
+        assert!(
+            build_key_params("rawKeyDown", &meta_shift_a, false)
+                .get("commands")
+                .is_none()
+        );
     }
 }
