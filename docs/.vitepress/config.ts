@@ -2,6 +2,7 @@ import { defineConfig } from 'vitepress'
 
 export default defineConfig({
   title: 'manual-browser',
+  base: '/manual-browser/',
   description:
     'Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.',
   srcExclude: ['**/superpowers/**'],

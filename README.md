@@ -2,7 +2,7 @@
 
 > **Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.**
 
-[English Docs](./docs/index.md) · [简体中文文档](./docs/zh/index.md) · [CLI Reference](./docs/reference/cli.md)
+[English Docs](https://litingyes.github.io/manual-browser/) · [简体中文文档](https://litingyes.github.io/manual-browser/zh/) · [CLI Reference](https://litingyes.github.io/manual-browser/reference/cli)
 
 `manual-browser` (short alias `mb`) is a Rust CLI and persistent session daemon that drives your real local Google Chrome over a clean Chrome DevTools Protocol (CDP) client—combining natural L1 motor kinematics, L2 cognitive reading dwell, and compact `@eN` accessibility snapshots without `Runtime.enable` or page script injection.
 
@@ -98,14 +98,16 @@ Read operations (`snapshot`, `get`, `screenshot --annotate`, `status`, `tab list
 
 ## Documentation
 
-- [Documentation Home (English)](./docs/index.md)
-- [Getting Started](./docs/guide/getting-started.md)
-- [Chrome Profiles & Tabs](./docs/guide/chrome-profiles.md)
-- [Human Pacing Engine](./docs/guide/human-pacing.md)
-- [AI Agent Workflows](./docs/guide/ai-agents.md)
-- [CLI Reference & Error Codes](./docs/reference/cli.md)
-- [Architecture & Clean CDP](./docs/reference/architecture.md)
-- [简体中文文档](./docs/zh/index.md)
+Published online at https://litingyes.github.io/manual-browser/:
+
+- [Documentation Home (English)](https://litingyes.github.io/manual-browser/)
+- [Getting Started](https://litingyes.github.io/manual-browser/guide/getting-started)
+- [Chrome Profiles & Tabs](https://litingyes.github.io/manual-browser/guide/chrome-profiles)
+- [Human Pacing Engine](https://litingyes.github.io/manual-browser/guide/human-pacing)
+- [AI Agent Workflows](https://litingyes.github.io/manual-browser/guide/ai-agents)
+- [CLI Reference & Error Codes](https://litingyes.github.io/manual-browser/reference/cli)
+- [Architecture & Clean CDP](https://litingyes.github.io/manual-browser/reference/architecture)
+- [简体中文文档](https://litingyes.github.io/manual-browser/zh/)
 
 ### Local Docs Preview
 
