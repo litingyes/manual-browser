@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 
 use manual_browser::config::{ConnectionMode, PacePreset, SessionId};
-use manual_browser::daemon::ipc::meta_path;
+use manual_browser::daemon::ipc::{meta_path, ready_path};
 use manual_browser::daemon::{
     DaemonCommand, DaemonStartOpts, GetKind, IpcRequest, run_daemon, send_once,
     send_or_spawn_with_spawner,
@@ -88,6 +88,7 @@ struct MockState {
     include_extra_button: bool,
     last_mouse_down: Option<(f64, f64)>,
     dead_sessions: HashSet<String>,
+    attach_delay: Duration,
 }
 
 impl MockState {
@@ -115,6 +116,7 @@ impl MockState {
             include_extra_button: false,
             last_mouse_down: None,
             dead_sessions: HashSet::new(),
+            attach_delay: Duration::ZERO,
         }
     }
 }
@@ -168,6 +170,12 @@ impl MockCdpServer {
                                 let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
                                 let (resp_payload, extra_events) = handle_cdp_call(&conn_state, session_id.clone(), &method, &params);
+                                if method == "Target.attachToTarget" {
+                                    let delay = conn_state.lock().unwrap().attach_delay;
+                                    if !delay.is_zero() {
+                                        tokio::time::sleep(delay).await;
+                                    }
+                                }
                                 let resp = match resp_payload {
                                     Ok(result) => json!({ "id": id, "result": result }),
                                     Err(err) => json!({ "id": id, "error": err }),
@@ -1373,5 +1381,66 @@ async fn test_tab_new_detaches_previous_page_session() {
     assert!(
         detached,
         "cmd_tab_new must emit Target.detachFromTarget for previous live page session"
+    );
+}
+
+#[tokio::test]
+async fn test_cold_start_waits_for_ready_marker_beyond_request_timeout() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("ready", true);
+    let mock = MockCdpServer::start().await;
+    mock.state.lock().unwrap().attach_delay = Duration::from_millis(800);
+
+    let session = SessionId::parse("slowstartup").unwrap();
+    let opts = default_start_opts(session.clone(), &mock.ws_url, PacePreset::Natural);
+
+    let handles_slot: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let spawner_handles = Arc::clone(&handles_slot);
+    let spawner = move |start_opts: DaemonStartOpts| {
+        let slot = Arc::clone(&spawner_handles);
+        async move {
+            let h = tokio::spawn(async move {
+                let _ = run_daemon(start_opts).await;
+            });
+            slot.lock().unwrap().push(h);
+            Ok(())
+        }
+    };
+
+    // Caller request timeout (300ms) is shorter than attach_delay (800ms),
+    // while connect_timeout_ms (5000ms) comfortably covers cold start.
+    let resp = send_or_spawn_with_spawner(
+        &session,
+        &opts,
+        IpcRequest::new(DaemonCommand::Status),
+        Duration::from_millis(300),
+        spawner,
+    )
+    .await
+    .expect("send_or_spawn must wait for daemon.ready before applying request timeout");
+    assert!(resp.ok, "status failed: {:?}", resp.error);
+    assert!(
+        ready_path(&env.home_dir, &session).exists(),
+        "daemon.ready must exist while daemon is serving"
+    );
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+
+    let spawned_handles: Vec<_> = handles_slot.lock().unwrap().drain(..).collect();
+    for h in spawned_handles {
+        h.await.unwrap();
+    }
+    assert!(
+        !ready_path(&env.home_dir, &session).exists(),
+        "daemon.ready must be removed on clean daemon exit"
     );
 }

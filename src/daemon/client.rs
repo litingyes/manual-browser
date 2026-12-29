@@ -6,8 +6,8 @@ use std::time::Duration;
 use crate::config::{ConnectionMode, SessionId, resolve_home_dir};
 use crate::daemon::ipc::{
     SessionLock, cleanup_ipc_files, connect_ipc, daemon_log_path, ensure_session_dir,
-    is_daemon_absent_error, read_ipc_line, read_meta, read_startup_error, remove_startup_error,
-    split_ipc_stream, try_probe_ipc, write_ipc_line,
+    is_daemon_absent_error, is_ready_marker_live, read_ipc_line, read_meta, read_startup_error,
+    remove_ready_marker, remove_startup_error, split_ipc_stream, try_probe_ipc, write_ipc_line,
 };
 #[cfg(unix)]
 use crate::daemon::ipc::{is_pid_alive, remove_meta};
@@ -113,6 +113,7 @@ where
     }
 
     remove_startup_error(&home, session);
+    remove_ready_marker(&home, session);
     spawner(start_opts.clone()).await?;
     let ready_timeout = Duration::from_millis(start_opts.connect_timeout_ms.max(5_000));
     wait_for_daemon_ready(&home, session, ready_timeout).await?;
@@ -163,7 +164,7 @@ async fn wait_for_daemon_ready(
 ) -> Result<(), AppError> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        if try_probe_ipc(home, session).await {
+        if is_ready_marker_live(home, session) && try_probe_ipc(home, session).await {
             return Ok(());
         }
         if let Some(startup_err) = read_startup_error(home, session) {

@@ -99,6 +99,11 @@ pub fn startup_error_path(home: &Path, session: &SessionId) -> PathBuf {
     session_dir(home, session).join("daemon.startup_error.json")
 }
 
+/// Returns the daemon readiness marker path (`daemon.ready`), written once the accept loop is ready.
+pub fn ready_path(home: &Path, session: &SessionId) -> PathBuf {
+    session_dir(home, session).join("daemon.ready")
+}
+
 /// Returns the daemon stderr log path (`daemon.log`).
 pub fn daemon_log_path(home: &Path, session: &SessionId) -> PathBuf {
     session_dir(home, session).join("daemon.log")
@@ -221,10 +226,49 @@ pub fn remove_startup_error(home: &Path, session: &SessionId) {
     let _ = std::fs::remove_file(startup_error_path(home, session));
 }
 
-/// Removes stale IPC socket/endpoint/startup-error files for a session.
+/// Atomically writes `daemon.ready` containing the live daemon PID.
+pub fn write_ready_marker(home: &Path, session: &SessionId) -> Result<(), AppError> {
+    ensure_session_dir(home, session)?;
+    write_json_atomic(
+        &ready_path(home, session),
+        &serde_json::json!({ "pid": std::process::id() }),
+    )
+}
+
+/// Removes `daemon.ready` if present.
+pub fn remove_ready_marker(home: &Path, session: &SessionId) {
+    let _ = std::fs::remove_file(ready_path(home, session));
+}
+
+/// Returns true if `daemon.ready` exists with a live PID (PID liveness verified on Unix).
+pub fn is_ready_marker_live(home: &Path, session: &SessionId) -> bool {
+    let Some(val) = read_json_optional::<serde_json::Value>(&ready_path(home, session)) else {
+        return false;
+    };
+    let Some(pid) = val.get("pid").and_then(serde_json::Value::as_u64) else {
+        return false;
+    };
+    let Ok(pid_u32) = u32::try_from(pid) else {
+        return false;
+    };
+    if pid_u32 == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        is_pid_alive(pid_u32)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Removes stale IPC socket/endpoint/readiness/startup-error files for a session.
 pub fn cleanup_ipc_files(home: &Path, session: &SessionId) {
     let _ = std::fs::remove_file(socket_path(home, session));
     let _ = std::fs::remove_file(endpoint_file_path(home, session));
+    remove_ready_marker(home, session);
     remove_startup_error(home, session);
 }
 

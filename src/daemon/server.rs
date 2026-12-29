@@ -1,17 +1,30 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, watch};
 
-use crate::config::resolve_home_dir;
+use crate::config::{SessionId, resolve_home_dir};
 use crate::daemon::ipc::{
     IpcListener, constant_time_eq, is_already_running_error, now_unix_ms, read_ipc_line,
-    remove_startup_error, split_ipc_stream, write_ipc_line, write_startup_error,
+    remove_ready_marker, remove_startup_error, split_ipc_stream, write_ipc_line,
+    write_ready_marker, write_startup_error,
 };
 use crate::daemon::protocol::{DaemonStartOpts, IpcRequest, IpcResponse, ResponseMeta};
 use crate::daemon::runtime::{SessionRuntime, ShutdownAction};
 use crate::error::{AppError, ErrorCode};
+
+struct ReadyMarkerGuard {
+    home: PathBuf,
+    session: SessionId,
+}
+
+impl Drop for ReadyMarkerGuard {
+    fn drop(&mut self) {
+        remove_ready_marker(&self.home, &self.session);
+    }
+}
 
 /// Runs the persistent session daemon until `close`, `shutdown`, signal, or idle timeout.
 pub async fn run_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
@@ -30,6 +43,7 @@ pub async fn run_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
     };
 
     remove_startup_error(&home, &opts.session);
+    remove_ready_marker(&home, &opts.session);
 
     let runtime = match SessionRuntime::start_in_home(home.clone(), &opts).await {
         Ok(rt) => rt,
@@ -38,6 +52,19 @@ pub async fn run_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
             drop(listener);
             return Err(err);
         }
+    };
+
+    // Signal readiness only after Chrome attach and metadata persistence complete.
+    if let Err(err) = write_ready_marker(&home, &opts.session) {
+        write_startup_error(&home, &opts.session, &err);
+        let mut rt = runtime;
+        rt.shutdown_on_idle().await;
+        drop(listener);
+        return Err(err);
+    }
+    let _ready_guard = ReadyMarkerGuard {
+        home: home.clone(),
+        session: opts.session.clone(),
     };
 
     let expected_token = listener.expected_token().map(ToString::to_string);
@@ -192,6 +219,7 @@ pub async fn run_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
         task.abort();
     }
     signal_task.abort();
+    drop(_ready_guard);
     drop(listener);
     Ok(())
 }
