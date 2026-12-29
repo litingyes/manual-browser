@@ -110,6 +110,12 @@ pub fn format_human_ok(command: &Commands, data: &Value, meta: &ResponseMeta) ->
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 format!("closed {count} session(s)")
+            } else if data
+                .get("already_stopped")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                format!("session {} is not running", meta.session)
             } else {
                 format!("closed session {}", meta.session)
             }
@@ -194,6 +200,9 @@ fn format_tab_list(data: &Value) -> String {
 
 fn format_status(data: &Value) -> String {
     let session = data.get("session").and_then(Value::as_str).unwrap_or("");
+    if data.get("running").and_then(Value::as_bool) == Some(false) {
+        return format!("session: {session}\nrunning: false");
+    }
     let pid = data.get("pid").and_then(Value::as_u64).unwrap_or(0);
     let version = data
         .get("binary_version")

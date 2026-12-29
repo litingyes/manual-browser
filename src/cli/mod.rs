@@ -17,7 +17,8 @@ use crate::cli::output::{format_human_err, format_human_ok, format_json_err, for
 use crate::cli::skills::{get_skill, list_skills};
 use crate::config::{PacePreset, resolve_home_dir};
 use crate::daemon::{
-    DaemonStartOpts, IpcRequest, ResponseMeta, close_all_sessions, run_daemon, send_or_spawn,
+    DaemonCommand, DaemonStartOpts, IpcRequest, ResponseMeta, cleanup_dead_session,
+    close_all_sessions, run_daemon, send_or_spawn, send_without_spawn,
 };
 use crate::error::{AppError, ErrorCode};
 
@@ -161,6 +162,59 @@ async fn dispatch(cli: Cli) -> i32 {
                 }
             };
         }
+        Commands::Status => {
+            let home = resolve_home_dir();
+            let mut req = IpcRequest::new(DaemonCommand::Status);
+            req.pace = explicit_pace;
+            req.connection_mode = explicit_mode;
+            req.seed = cli.seed;
+            let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
+            return match send_without_spawn(&home, &session, &req, ipc_timeout).await {
+                Ok(Some(resp)) => emit_ipc_response(&cli.command, resp, cli.json),
+                Ok(None) => {
+                    let data = json!({
+                        "running": false,
+                        "session": session.as_str(),
+                    });
+                    emit_ok(&cli.command, &data, &local_meta(start), cli.json);
+                    0
+                }
+                Err(err) => {
+                    emit_error(&err, cli.json, Some(&local_meta(start)));
+                    err.exit_code()
+                }
+            };
+        }
+        Commands::Close {
+            all: false,
+            keep_tab,
+        } => {
+            let home = resolve_home_dir();
+            let mut req = IpcRequest::new(DaemonCommand::Close {
+                keep_tab: *keep_tab,
+            });
+            req.pace = explicit_pace;
+            req.connection_mode = explicit_mode;
+            req.seed = cli.seed;
+            let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
+            return match send_without_spawn(&home, &session, &req, ipc_timeout).await {
+                Ok(Some(resp)) => emit_ipc_response(&cli.command, resp, cli.json),
+                Ok(None) => {
+                    cleanup_dead_session(&home, &session);
+                    let data = json!({
+                        "session": session.as_str(),
+                        "closed": false,
+                        "already_stopped": true,
+                    });
+                    emit_ok(&cli.command, &data, &local_meta(start), cli.json);
+                    0
+                }
+                Err(err) => {
+                    emit_error(&err, cli.json, Some(&local_meta(start)));
+                    err.exit_code()
+                }
+            };
+        }
         _ => {}
     }
 
@@ -194,23 +248,25 @@ async fn dispatch(cli: Cli) -> i32 {
     let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
 
     match send_or_spawn(&session, &start_opts, req, ipc_timeout).await {
-        Ok(resp) => {
-            if resp.ok {
-                let data = resp.data.unwrap_or(Value::Null);
-                emit_ok(&cli.command, &data, &resp.meta, cli.json);
-                0
-            } else {
-                let err = resp.error.unwrap_or_else(|| {
-                    AppError::new(ErrorCode::DaemonError, "daemon returned an unknown error")
-                });
-                emit_error(&err, cli.json, Some(&resp.meta));
-                err.exit_code()
-            }
-        }
+        Ok(resp) => emit_ipc_response(&cli.command, resp, cli.json),
         Err(err) => {
             emit_error(&err, cli.json, Some(&local_meta(start)));
             err.exit_code()
         }
+    }
+}
+
+fn emit_ipc_response(command: &Commands, resp: crate::daemon::IpcResponse, as_json: bool) -> i32 {
+    if resp.ok {
+        let data = resp.data.unwrap_or(Value::Null);
+        emit_ok(command, &data, &resp.meta, as_json);
+        0
+    } else {
+        let err = resp.error.unwrap_or_else(|| {
+            AppError::new(ErrorCode::DaemonError, "daemon returned an unknown error")
+        });
+        emit_error(&err, as_json, Some(&resp.meta));
+        err.exit_code()
     }
 }
 

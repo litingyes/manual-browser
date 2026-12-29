@@ -22,7 +22,7 @@ use crate::daemon::protocol::{
     ScrollDirection,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::human::{CdpInputDriver, HumanEngine};
+use crate::human::{CdpInputDriver, HumanEngine, MAX_SCROLL_DISTANCE_PX};
 use crate::launcher::{
     LaunchOptions, launch_isolated_chrome, read_default_chrome_active_port, resolve_cdp_ws_url,
     resolve_profile_dir, verify_active_port_reachable,
@@ -1373,10 +1373,12 @@ impl SessionRuntime {
     ) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let amount = px.unwrap_or(DEFAULT_SCROLL_PX);
-        if !amount.is_finite() || amount < 0.0 {
+        if !amount.is_finite() || amount < 0.0 || amount > MAX_SCROLL_DISTANCE_PX {
             return Err(AppError::new(
                 ErrorCode::InvalidArgs,
-                format!("scroll distance must be a non-negative finite number, got {amount}"),
+                format!(
+                    "scroll distance must be a finite number between 0 and {MAX_SCROLL_DISTANCE_PX}, got {amount}"
+                ),
             ));
         }
 

@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::config::{ConnectionMode, PacePreset, SessionId};
 use crate::daemon::{DaemonCommand, GetKind, ScrollDirection};
 use crate::error::{AppError, ErrorCode};
+use crate::human::MAX_SCROLL_DISTANCE_PX;
 
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -395,10 +396,12 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
         Commands::Press { key } => DaemonCommand::Press { key: key.clone() },
         Commands::Scroll { direction, px } => {
             if let Some(val) = px {
-                if !val.is_finite() || *val < 0.0 {
+                if !val.is_finite() || *val < 0.0 || *val > MAX_SCROLL_DISTANCE_PX {
                     return Err(AppError::new(
                         ErrorCode::InvalidArgs,
-                        format!("scroll distance must be a non-negative finite number, got {val}"),
+                        format!(
+                            "scroll distance must be a finite number between 0 and {MAX_SCROLL_DISTANCE_PX}, got {val}"
+                        ),
                     ));
                 }
             }
@@ -655,5 +658,18 @@ mod tests {
 
         let bad_close = parse_from(["manual-browser", "close", "--all", "--keep-tab"]).unwrap();
         assert_eq!(to_daemon_command(&bad_close).unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn test_cli_rejects_excessive_scroll_distance() {
+        for raw in ["100001", "1e20"] {
+            let cli = parse_from(["manual-browser", "scroll", "down", raw]).unwrap();
+            let err = to_daemon_command(&cli).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidArgs);
+            assert_eq!(err.exit_code(), 2);
+        }
+
+        let boundary = parse_from(["manual-browser", "scroll", "down", "100000"]).unwrap();
+        assert!(to_daemon_command(&boundary).unwrap().is_some());
     }
 }

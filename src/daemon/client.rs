@@ -53,6 +53,49 @@ pub async fn send_once(
     })?
 }
 
+/// Sends an IPC request to an already-running daemon without spawning one.
+///
+/// Returns `Ok(None)` when no daemon listener is present, and returns `Err` for
+/// post-connect or unexpected IPC errors so callers never spawn a duplicate.
+pub async fn send_without_spawn(
+    home: &Path,
+    session: &SessionId,
+    req: &IpcRequest,
+    timeout: Duration,
+) -> Result<Option<IpcResponse>, AppError> {
+    match send_once(home, session, req, timeout).await {
+        Ok(resp) => Ok(Some(resp)),
+        Err(err) if is_daemon_absent_error(&err) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Cleans up stale IPC, metadata, and isolated-profile files for a session whose daemon is absent.
+///
+/// On Unix, verifies the recorded daemon PID is no longer alive before removing files or
+/// deleting an isolated Chrome directory. On non-Unix targets, skips destructive cleanup.
+pub fn cleanup_dead_session(home: &Path, session: &SessionId) {
+    #[cfg(unix)]
+    {
+        if let Some(meta) = read_meta(home, session) {
+            if !is_pid_alive(meta.pid) {
+                if let Some(dir) = meta.isolated_dir {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                cleanup_ipc_files(home, session);
+                remove_meta(home, session);
+            }
+        } else {
+            cleanup_ipc_files(home, session);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // Avoid destructive cleanup on non-Unix without verified PID liveness checks.
+        let _ = (home, session);
+    }
+}
+
 /// Sends an IPC request, auto-spawning the detached `__daemon` process under `daemon.lock` if needed.
 pub async fn send_or_spawn(
     session: &SessionId,
@@ -310,25 +353,7 @@ pub async fn close_all_sessions(home: &Path) -> Result<usize, AppError> {
                 }
             }
             Err(err) if is_daemon_absent_error(&err) => {
-                #[cfg(unix)]
-                {
-                    if let Some(meta) = read_meta(home, &session) {
-                        if !is_pid_alive(meta.pid) {
-                            if let Some(dir) = meta.isolated_dir {
-                                let _ = std::fs::remove_dir_all(dir);
-                            }
-                            cleanup_ipc_files(home, &session);
-                            remove_meta(home, &session);
-                        }
-                    } else {
-                        cleanup_ipc_files(home, &session);
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    // Avoid destructive cleanup on non-Unix without verified PID liveness checks.
-                    let _ = &session;
-                }
+                cleanup_dead_session(home, &session);
             }
             _ => {}
         }

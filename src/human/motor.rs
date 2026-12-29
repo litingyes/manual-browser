@@ -11,6 +11,9 @@ const FITTS_A_MS: f64 = 80.0;
 const FITTS_B_MS: f64 = 115.0;
 const OVERSHOOT_MIN_DIST: f64 = 180.0;
 
+/// Maximum Euclidean scroll distance permitted for a single scroll command or pulse plan.
+pub const MAX_SCROLL_DISTANCE_PX: f64 = 100_000.0;
+
 /// Single point along a mouse movement trajectory.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrajectoryPoint {
@@ -273,13 +276,14 @@ pub fn plan_move(
 /// On long scrolls (`hypot(dx, dy) > 600px`), appends a small reverse-scroll adjustment
 /// (`30-90px`) with 10% probability.
 pub fn plan_scroll_pulses(dx: f64, dy: f64, rng: &mut StdRng) -> Vec<ScrollPulse> {
-    let total = dx.hypot(dy);
-    if !total.is_finite() || total < 1e-6 {
+    let raw_total = dx.hypot(dy);
+    if !raw_total.is_finite() || raw_total < 1e-6 {
         return Vec::new();
     }
 
-    let ux = dx / total;
-    let uy = dy / total;
+    let ux = dx / raw_total;
+    let uy = dy / raw_total;
+    let total = raw_total.clamp(-MAX_SCROLL_DISTANCE_PX, MAX_SCROLL_DISTANCE_PX);
     let mut remaining = total;
     let mut pulses = Vec::new();
 
@@ -556,5 +560,43 @@ mod tests {
                     .all(|p| p.x.is_finite() && p.y.is_finite())
             );
         }
+    }
+
+    #[test]
+    fn test_plan_scroll_pulses_clamps_extreme_finite_distances() {
+        let max_pulses = (motor::MAX_SCROLL_DISTANCE_PX / 80.0).ceil() as usize + 1;
+        let cases = [
+            (0.0, 1e20, 1.0_f64),
+            (0.0, -1e20, -1.0_f64),
+            (1e20, 0.0, 1.0_f64),
+            (-1e20, 0.0, -1.0_f64),
+        ];
+
+        for (idx, (dx, dy, sign)) in cases.into_iter().enumerate() {
+            let mut rng = StdRng::seed_from_u64(42 + idx as u64);
+            let pulses = motor::plan_scroll_pulses(dx, dy, &mut rng);
+            assert!(!pulses.is_empty());
+            assert!(
+                pulses.len() <= max_pulses,
+                "expected at most {max_pulses} pulses, got {}",
+                pulses.len()
+            );
+            assert!(pulses.iter().all(|p| p.dx.is_finite() && p.dy.is_finite()));
+            let net = if dx.abs() > dy.abs() {
+                pulses.iter().map(|p| p.dx).sum::<f64>()
+            } else {
+                pulses.iter().map(|p| p.dy).sum::<f64>()
+            };
+            let min_mag = motor::MAX_SCROLL_DISTANCE_PX - 90.0;
+            assert!(
+                (min_mag..=motor::MAX_SCROLL_DISTANCE_PX + 1e-6).contains(&(net * sign)),
+                "expected bounded net scroll for ({dx}, {dy}), got {net}"
+            );
+        }
+
+        let mut inf_rng = StdRng::seed_from_u64(99);
+        assert!(motor::plan_scroll_pulses(f64::MAX, f64::MAX, &mut inf_rng).is_empty());
+        assert!(motor::plan_scroll_pulses(f64::INFINITY, 0.0, &mut inf_rng).is_empty());
+        assert!(motor::plan_scroll_pulses(f64::NAN, 0.0, &mut inf_rng).is_empty());
     }
 }
