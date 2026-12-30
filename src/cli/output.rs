@@ -178,11 +178,19 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
             let source = data.get("source").and_then(Value::as_str).unwrap_or("");
             let toml_path = data.get("toml_path").and_then(Value::as_str).unwrap_or("");
             let guide_path = data.get("guide_path").and_then(Value::as_str).unwrap_or("");
-            format!(
-                "initialized preset {name} [{source}]\n  preset.toml: {toml_path}\n  guide.md: {guide_path}\nhint: edit preset.toml and run `manual-browser preset validate {name}`"
-            )
+            let mut out = format!(
+                "initialized preset {name} [{source}]\n  preset.toml: {toml_path}\n  guide.md: {guide_path}"
+            );
+            if let Some(meta_path) = data.get("meta_path").and_then(Value::as_str) {
+                out.push_str(&format!("\n  meta.toml: {meta_path}"));
+            }
+            out.push_str(&format!(
+                "\nhint: edit preset.toml and run `manual-browser preset verify {name}` (or `preset validate {name}`)"
+            ));
+            out
         }
         PresetCommand::Validate { .. } => format_preset_validate(data),
+        PresetCommand::Verify { .. } => format_preset_verify(data),
         PresetCommand::Resume => {
             let resumed = data
                 .get("resumed")
@@ -230,6 +238,7 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
                     "exploring: {exploring}\njournal_path: {path}\nevent_count: {count}\npace: {pace}"
                 )
             }
+            PresetExploreCommand::Capture { .. } => format_explore_capture(data),
             PresetExploreCommand::Summary { .. } => format_explore_summary(data),
         },
         PresetCommand::Draft { .. } => {
@@ -245,10 +254,22 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
                 .pointer("/summary/event_count")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            format!(
-                "drafted preset {name} [{source}] from session {from_session} ({event_count} events)\n  preset.toml: {toml_path}\n  guide.md: {guide_path}\nhint: review the generated files and run `manual-browser preset validate {name}`"
-            )
+            let mut out = format!(
+                "drafted preset {name} [{source}] from session {from_session} ({event_count} events)\n  preset.toml: {toml_path}\n  guide.md: {guide_path}"
+            );
+            if let Some(meta_path) = data.get("meta_path").and_then(Value::as_str) {
+                out.push_str(&format!("\n  meta.toml: {meta_path}"));
+            }
+            out.push_str(&format!(
+                "\nhint: review the generated files and run `manual-browser preset verify {name}`"
+            ));
+            out
         }
+        PresetCommand::Search { .. } => format_preset_search(data),
+        PresetCommand::Install { .. } => format_preset_install(data),
+        PresetCommand::Update { .. } => format_preset_update(data),
+        PresetCommand::Remove { .. } => format_preset_remove(data),
+        PresetCommand::Report { .. } => format_preset_report(data),
     }
 }
 
@@ -454,8 +475,204 @@ fn format_explore_summary(data: &Value) -> String {
             lines.push(format!("signals: {}", joined.join(", ")));
         }
     }
+    if let Some(steps) = summary.get("steps").and_then(Value::as_array) {
+        if !steps.is_empty() {
+            lines.push(format!("timeline ({} step(s)):", steps.len()));
+            for (idx, step) in steps.iter().take(20).enumerate() {
+                let s = step.get("summary").and_then(Value::as_str).unwrap_or("");
+                let host = step.get("host").and_then(Value::as_str).unwrap_or("");
+                let path_pat = step.get("path_pattern").and_then(Value::as_str).unwrap_or("");
+                lines.push(format!("  {}. {s} @ {host}{path_pat}", idx + 1));
+            }
+        }
+    }
+    if let Some(waits) = summary.get("wait_signals").and_then(Value::as_array) {
+        if !waits.is_empty() {
+            lines.push("wait_signals:".to_string());
+            for ws in waits {
+                let text = ws.get("wait_text").and_then(Value::as_str).unwrap_or("");
+                let ok = ws.get("matched_count").and_then(Value::as_u64).unwrap_or(0);
+                let to = ws.get("timeout_count").and_then(Value::as_u64).unwrap_or(0);
+                lines.push(format!("  - {text:?} (matched={ok}, timeout={to})"));
+            }
+        }
+    }
 
     lines.join("\n")
+}
+
+fn format_explore_capture(data: &Value) -> String {
+    let host = data.get("host").and_then(Value::as_str).unwrap_or("");
+    let path_pat = data.get("path_pattern").and_then(Value::as_str).unwrap_or("");
+    let refs = data.get("ref_count").and_then(Value::as_u64).unwrap_or(0);
+    let lms = data.get("landmark_count").and_then(Value::as_u64).unwrap_or(0);
+    let mut lines = vec![format!("captured {host}{path_pat} ({refs} refs, {lms} landmarks)")];
+    if let Some(note) = data.get("note").and_then(Value::as_str) {
+        lines.push(format!("  note: {note}"));
+    }
+    if let Some(added) = data.get("delta_added").and_then(Value::as_array) {
+        if !added.is_empty() {
+            let joined: Vec<&str> = added.iter().filter_map(Value::as_str).collect();
+            lines.push(format!("  + {}", joined.join(", ")));
+        }
+    }
+    if let Some(removed) = data.get("delta_removed").and_then(Value::as_array) {
+        if !removed.is_empty() {
+            let joined: Vec<&str> = removed.iter().filter_map(Value::as_str).collect();
+            lines.push(format!("  - {}", joined.join(", ")));
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_preset_verify(data: &Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(results) = data.get("results").and_then(Value::as_array) {
+        if results.is_empty() {
+            return "No presets found to verify.".to_string();
+        }
+        for r in results {
+            let name = r.get("name").and_then(Value::as_str).unwrap_or("");
+            let valid = r.get("valid").and_then(Value::as_bool).unwrap_or(false);
+            let strict = r.get("strict").and_then(Value::as_bool).unwrap_or(false);
+            let mode = if strict { "strict" } else { "standard" };
+            let status = if valid { "ok" } else { "INVALID" };
+            lines.push(format!("{name} [{mode}]: {status}"));
+            if let Some(warnings) = r.get("warnings").and_then(Value::as_array) {
+                for w in warnings.iter().filter_map(Value::as_str) {
+                    lines.push(format!("  warning: {w}"));
+                }
+            }
+            if let Some(errors) = r.get("errors").and_then(Value::as_array) {
+                for e in errors.iter().filter_map(Value::as_str) {
+                    lines.push(format!("  error: {e}"));
+                }
+            }
+        }
+    }
+    if let Some(live) = data.get("live").filter(|v| !v.is_null()) {
+        let host = live.get("host").and_then(Value::as_str).unwrap_or("");
+        let dom_ok = live.get("domain_match").and_then(Value::as_bool).unwrap_or(false);
+        let allow_ok = live.get("allow_domains_ok").and_then(Value::as_bool).unwrap_or(false);
+        lines.push(format!("live: host={host} domain_match={dom_ok} allow_domains_ok={allow_ok}"));
+        if let Some(rules) = live.get("action_rules").and_then(Value::as_array) {
+            for r in rules {
+                let id = r.get("id").and_then(Value::as_str).unwrap_or("");
+                let status = r.get("status").and_then(Value::as_str).unwrap_or("");
+                let count = r.get("match_count").and_then(Value::as_u64).unwrap_or(0);
+                lines.push(format!("  rule {id}: {status} (matches={count})"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_preset_search(data: &Value) -> String {
+    let Some(items) = data.get("items").and_then(Value::as_array) else {
+        return "No matching presets.".to_string();
+    };
+    if items.is_empty() {
+        return "No matching presets.".to_string();
+    }
+    let mut lines = Vec::with_capacity(items.len());
+    for item in items {
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+        let ver = item.get("version").and_then(Value::as_str).unwrap_or("-");
+        let health = item
+            .pointer("/health/status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let verified = item
+            .get("last_verified_at")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let domains = item
+            .get("domains")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))
+            .unwrap_or_default();
+        let desc = item.get("description").and_then(Value::as_str).unwrap_or("");
+        lines.push(format!("{name}  v{ver}  [{health}]  [{domains}]  verified={verified}  {desc}"));
+    }
+    lines.join("\n")
+}
+
+fn format_preset_install(data: &Value) -> String {
+    let mut lines = Vec::new();
+    let installed = data.get("installed").and_then(Value::as_bool).unwrap_or(false);
+    let dry_run = data.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let name = data
+        .pointer("/summary/local_name")
+        .or_else(|| data.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let target = data.get("target_dir").and_then(Value::as_str).unwrap_or("");
+    if installed {
+        lines.push(format!("installed preset {name} -> {target}"));
+    } else if dry_run {
+        lines.push(format!("dry-run security audit for {name} (not installed):"));
+    } else {
+        lines.push(format!("security audit for {name}:"));
+    }
+    if let Some(summary) = data.get("summary") {
+        let rev = summary.get("rev").and_then(Value::as_str).unwrap_or("");
+        let domains = summary
+            .get("domains")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default();
+        lines.push(format!("  rev: {rev}"));
+        lines.push(format!("  domains: {domains}"));
+        if let Some(hw) = summary.get("highlighted_warnings").and_then(Value::as_array) {
+            for w in hw.iter().filter_map(Value::as_str) {
+                lines.push(format!("  WARNING: {w}"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_preset_update(data: &Value) -> String {
+    if data.get("confirmation_required").and_then(Value::as_bool) == Some(true) {
+        return format_preset_install(data);
+    }
+    let updated = data
+        .get("updated")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let up_to_date = data
+        .get("up_to_date")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let skipped = data
+        .get("skipped")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    format!("update summary: updated={updated}, up_to_date={up_to_date}, skipped={skipped}")
+}
+
+fn format_preset_remove(data: &Value) -> String {
+    let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+    let dir = data.get("dir").and_then(Value::as_str).unwrap_or("");
+    if data.get("removed").and_then(Value::as_bool) == Some(true) {
+        format!("removed preset {name} ({dir}; rolling budget ledgers preserved)")
+    } else {
+        format!("confirmation required to remove preset {name} ({dir})")
+    }
+}
+
+fn format_preset_report(data: &Value) -> String {
+    let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+    let id = data.get("report_id").and_then(Value::as_str).unwrap_or("-");
+    let health = data
+        .pointer("/health/status")
+        .and_then(Value::as_str)
+        .unwrap_or("recorded");
+    let mut out = format!("reported preset {name} (report_id={id}, health={health})");
+    if let Some(fix) = data.get("fix_pr_url").and_then(Value::as_str) {
+        out.push_str(&format!("\nfix PR: {fix}"));
+    }
+    out
 }
 
 fn format_get(data: &Value) -> String {

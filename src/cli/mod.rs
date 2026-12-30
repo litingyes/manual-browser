@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::cli::args::{
-    Cli, Commands, DEFAULT_IDLE_TIMEOUT_SECS, SkillsCommand, resolve_connection_mode,
-    resolve_explicit_pace, resolve_session_id, to_daemon_command,
+    Cli, Commands, DEFAULT_IDLE_TIMEOUT_SECS, SkillsCommand, resolve_command_timeout_ms,
+    resolve_connection_mode, resolve_explicit_pace, resolve_registry_timeout_ms,
+    resolve_session_id, to_daemon_command,
 };
 use crate::cli::doctor::run_doctor_with;
 use crate::cli::output::{
@@ -136,7 +137,9 @@ async fn dispatch(cli: Cli) -> i32 {
     let project_presets_dir = cwd
         .as_deref()
         .and_then(|dir| find_project_presets_dir(dir, &home));
-    let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
+    let cmd_timeout_ms = resolve_command_timeout_ms(&cli);
+    let registry_timeout_ms = resolve_registry_timeout_ms(&cli);
+    let ipc_timeout = Duration::from_millis(cmd_timeout_ms.saturating_add(5_000));
 
     let make_request = |command: DaemonCommand| {
         build_ipc_request(
@@ -196,11 +199,19 @@ async fn dispatch(cli: Cli) -> i32 {
                 &session,
                 base_req,
                 ipc_timeout,
+                registry_timeout_ms,
             )
             .await
             {
                 Ok(PresetDispatchOutcome::Local { data, meta }) => {
                     let meta = meta.unwrap_or_else(|| local_meta(start));
+                    if !cli.json
+                        && matches!(action, crate::cli::args::PresetCommand::Guide { .. })
+                    {
+                        if let Some(stale_msg) = data.get("stale_warning").and_then(Value::as_str) {
+                            eprintln!("warning: {stale_msg}");
+                        }
+                    }
                     emit_ok(&cli.command, &data, &meta, cli.json);
                     0
                 }
@@ -209,7 +220,14 @@ async fn dispatch(cli: Cli) -> i32 {
                 }
                 Err(err) => {
                     if !cli.json
-                        && matches!(action, crate::cli::args::PresetCommand::Validate { .. })
+                        && matches!(
+                            action,
+                            crate::cli::args::PresetCommand::Validate { .. }
+                                | crate::cli::args::PresetCommand::Verify { .. }
+                                | crate::cli::args::PresetCommand::Install { .. }
+                                | crate::cli::args::PresetCommand::Update { .. }
+                                | crate::cli::args::PresetCommand::Remove { .. }
+                        )
                     {
                         if let Some(ref details) = err.details {
                             let details_text =
@@ -384,7 +402,7 @@ fn build_ipc_request(
     }
     req.connection_mode = explicit_mode;
     req.seed = cli.seed;
-    req.timeout_ms = Some(cli.timeout);
+    req.timeout_ms = Some(resolve_command_timeout_ms(cli));
     if !is_read_only_status {
         req.preset = cli.preset.clone();
         req.project_presets_dir = project_presets_dir.map(std::path::Path::to_path_buf);

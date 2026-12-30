@@ -54,9 +54,9 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = DEFAULT_CONNECT_TIMEOUT_MS)]
     pub connect_timeout: u64,
 
-    /// Timeout in milliseconds for command execution and `wait --text`.
-    #[arg(long, global = true, default_value_t = DEFAULT_TIMEOUT_MS)]
-    pub timeout: u64,
+    /// Timeout in milliseconds for command execution (defaults to 30000ms for daemon, 15000ms for registry).
+    #[arg(long, global = true)]
+    pub timeout: Option<u64>,
 
     /// Deterministic RNG seed bound at session creation.
     #[arg(long, global = true)]
@@ -349,11 +349,25 @@ pub enum PresetCommand {
         /// Overwrite an existing preset directory.
         #[arg(long)]
         force: bool,
+        /// Also generate a starter `meta.toml` for community sharing.
+        #[arg(long)]
+        with_meta: bool,
     },
     /// Validate one preset or all discovered presets (`preset.toml` schema & rules).
     Validate {
         /// Optional preset name; omit to validate all discovered presets.
         name: Option<String>,
+    },
+    /// Verify package structure, privacy/security lint rules, and optionally live page matches.
+    Verify {
+        /// Optional preset name; required when `--live` is specified.
+        name: Option<String>,
+        /// Audit `domains`, handoff signals, and `[[action_rules]]` against the active live tab.
+        #[arg(long)]
+        live: bool,
+        /// Enforce community CI rules (required `meta.toml`, required guide headings, zero PII/paths).
+        #[arg(long)]
+        strict: bool,
     },
     /// Re-check all owned tabs and resume after a manual `handoff_required` pause.
     Resume,
@@ -378,7 +392,168 @@ pub enum PresetCommand {
         /// Overwrite an existing preset directory.
         #[arg(long)]
         force: bool,
+        /// Also generate a starter `meta.toml` for community sharing.
+        #[arg(long)]
+        with_meta: bool,
     },
+    /// Search presets in the GitHub-backed community Registry.
+    Search {
+        /// Optional search keyword (name, description, or domain).
+        query: Option<String>,
+        /// Filter by target domain.
+        #[arg(long)]
+        domain: Option<String>,
+        /// Filter by tag slug.
+        #[arg(long)]
+        tag: Option<String>,
+        /// Filter by community health status.
+        #[arg(long, value_enum)]
+        status: Option<HealthStatusArg>,
+        /// Override community Registry base URL.
+        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
+        registry: Option<String>,
+        /// Maximum number of results (1..=100).
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Install a preset from the community Registry (`<name>[@<rev>]`) or `github:<owner>/<repo>[/<subdir>][@<ref>]`.
+    Install {
+        /// Install specification (Registry name or `github:` URL spec).
+        spec: String,
+        /// Verify local target name equals remote `preset.toml` name (does not rename).
+        #[arg(long = "as")]
+        as_name: Option<String>,
+        /// Install into `<repo>/.manual-browser/presets/`.
+        #[arg(long)]
+        project: bool,
+        /// Install into `$MANUAL_BROWSER_HOME/presets/`.
+        #[arg(long)]
+        user: bool,
+        /// Override community Registry base URL.
+        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
+        registry: Option<String>,
+        /// Confirm security audit summary without interactive prompt (required in non-TTY).
+        #[arg(long)]
+        yes: bool,
+        /// Download, validate, lint, and show security summary without installing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Replace an existing preset directory or override `min_cli_version`.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check and update externally installed presets from their upstream source.
+    Update {
+        /// Installed preset name to update (mutually exclusive with `--all`).
+        name: Option<String>,
+        /// Update all externally installed presets across discovered roots.
+        #[arg(long)]
+        all: bool,
+        /// Restrict lookup to `<repo>/.manual-browser/presets/`.
+        #[arg(long)]
+        project: bool,
+        /// Restrict lookup to `$MANUAL_BROWSER_HOME/presets/`.
+        #[arg(long)]
+        user: bool,
+        /// Override community Registry base URL.
+        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
+        registry: Option<String>,
+        /// Confirm update summary without interactive prompt (required in non-TTY).
+        #[arg(long)]
+        yes: bool,
+        /// Overwrite local edits or override `min_cli_version`.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove a local or installed preset directory (retains rolling budget ledgers).
+    Remove {
+        /// Preset name to remove.
+        name: String,
+        /// Remove from `<repo>/.manual-browser/presets/`.
+        #[arg(long)]
+        project: bool,
+        /// Remove from `$MANUAL_BROWSER_HOME/presets/`.
+        #[arg(long)]
+        user: bool,
+        /// Confirm removal without interactive prompt (required in non-TTY).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Submit a `working` or `broken` health report for a community preset.
+    Report {
+        /// Preset name in the community Registry.
+        name: String,
+        /// Reported health status (`working` or `broken`).
+        #[arg(long, value_enum)]
+        status: ReportStatusArg,
+        /// Failure reason (required when `--status broken`, forbidden when `working`).
+        #[arg(long, value_enum)]
+        reason: Option<ReportReasonArg>,
+        /// Optional sanitized note describing what changed (<= 500 chars, no secrets/PII).
+        #[arg(long)]
+        note: Option<String>,
+        /// Override community Registry base URL.
+        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
+        registry: Option<String>,
+        /// Registry bearer auth token (falls back to `MANUAL_BROWSER_REGISTRY_TOKEN`).
+        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_TOKEN")]
+        token: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum HealthStatusArg {
+    Healthy,
+    Suspect,
+    Broken,
+}
+
+impl HealthStatusArg {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Suspect => "suspect",
+            Self::Broken => "broken",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ReportStatusArg {
+    Working,
+    Broken,
+}
+
+impl ReportStatusArg {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Broken => "broken",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ReportReasonArg {
+    RouteChanged,
+    SelectorChanged,
+    HandoffChanged,
+    RateLimitChanged,
+    GuideOutdated,
+    Other,
+}
+
+impl ReportReasonArg {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::RouteChanged => "route_changed",
+            Self::SelectorChanged => "selector_changed",
+            Self::HandoffChanged => "handoff_changed",
+            Self::RateLimitChanged => "rate_limit_changed",
+            Self::GuideOutdated => "guide_outdated",
+            Self::Other => "other",
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -393,6 +568,12 @@ pub enum PresetExploreCommand {
     Stop,
     /// Query exploration recording status on the active session.
     Status,
+    /// Capture a read-only pure-CDP landmark snapshot into the exploration journal.
+    Capture {
+        /// Optional note describing the current page, modal, or flow step.
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Summarize a recorded exploration journal (`$MANUAL_BROWSER_HOME/explore/<session>.jsonl`).
     Summary {
         /// Source session whose explore journal is summarized (defaults to `--session`).
@@ -456,6 +637,19 @@ pub fn resolve_connection_mode(
 /// Parses and validates `--session`.
 pub fn resolve_session_id(cli: &Cli) -> Result<SessionId, AppError> {
     SessionId::parse(&cli.session)
+}
+
+/// Returns the effective daemon command timeout in milliseconds (defaults to `30_000`).
+pub fn resolve_command_timeout_ms(cli: &Cli) -> u64 {
+    cli.timeout.unwrap_or(DEFAULT_TIMEOUT_MS)
+}
+
+/// Returns the effective Registry HTTP timeout in milliseconds (defaults to `15_000`, capped at `60_000`).
+pub fn resolve_registry_timeout_ms(cli: &Cli) -> u64 {
+    use crate::preset::{DEFAULT_REGISTRY_TIMEOUT_MS, MAX_REGISTRY_TIMEOUT_MS};
+    cli.timeout
+        .unwrap_or(DEFAULT_REGISTRY_TIMEOUT_MS)
+        .clamp(1_000, MAX_REGISTRY_TIMEOUT_MS)
 }
 
 /// Returns the explicit `--pace` preset if provided (preserving sticky session pace when omitted).
@@ -549,7 +743,7 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
                 DaemonCommand::Wait {
                     ms: None,
                     text: Some(text.to_string()),
-                    timeout_ms: Some(cli.timeout),
+                    timeout_ms: Some(resolve_command_timeout_ms(cli)),
                 }
             }
             (Some(_), Some(_)) => {
@@ -594,9 +788,70 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
         }
         Commands::Preset { action } => match action {
             PresetCommand::Init { project, user, .. }
-            | PresetCommand::Draft { project, user, .. } => {
+            | PresetCommand::Draft { project, user, .. }
+            | PresetCommand::Install { project, user, .. }
+            | PresetCommand::Remove { project, user, .. } => {
                 resolve_preset_target_scope(*project, *user)?;
                 return Ok(None);
+            }
+            PresetCommand::Update {
+                name,
+                all,
+                project,
+                user,
+                ..
+            } => {
+                resolve_preset_target_scope(*project, *user)?;
+                match (name.as_deref(), *all) {
+                    (Some(_), false) | (None, true) => return Ok(None),
+                    (Some(_), true) => {
+                        return Err(AppError::new(
+                            ErrorCode::InvalidArgs,
+                            "cannot specify both <name> and `--all` for `preset update`",
+                        ));
+                    }
+                    (None, false) => {
+                        return Err(AppError::new(
+                            ErrorCode::InvalidArgs,
+                            "`preset update` requires either <name> or `--all`",
+                        ));
+                    }
+                }
+            }
+            PresetCommand::Verify { name, live, .. } => {
+                if *live && name.is_none() {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgs,
+                        "`preset verify --live` requires a preset <name>",
+                    ));
+                }
+                return Ok(None);
+            }
+            PresetCommand::Search { limit, .. } => {
+                if *limit == 0 || *limit > 100 {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgs,
+                        format!("`--limit` must be between 1 and 100, got {limit}"),
+                    ));
+                }
+                return Ok(None);
+            }
+            PresetCommand::Report { status, reason, .. } => {
+                match (status, reason) {
+                    (ReportStatusArg::Broken, None) => {
+                        return Err(AppError::new(
+                            ErrorCode::InvalidArgs,
+                            "`--reason` is required when `--status broken`",
+                        ));
+                    }
+                    (ReportStatusArg::Working, Some(_)) => {
+                        return Err(AppError::new(
+                            ErrorCode::InvalidArgs,
+                            "`--reason` cannot be set when `--status working`",
+                        ));
+                    }
+                    _ => return Ok(None),
+                }
             }
             PresetCommand::Resume => DaemonCommand::PresetResume,
             PresetCommand::Explore { action } => match action {
@@ -605,7 +860,9 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
                 }
                 PresetExploreCommand::Stop => DaemonCommand::ExploreStop,
                 PresetExploreCommand::Status => DaemonCommand::ExploreStatus,
-                PresetExploreCommand::Summary { .. } => return Ok(None),
+                PresetExploreCommand::Capture { .. } | PresetExploreCommand::Summary { .. } => {
+                    return Ok(None);
+                }
             },
             PresetCommand::List
             | PresetCommand::Show { .. }
@@ -927,5 +1184,50 @@ mod tests {
         // Bypass flags must never exist.
         assert!(parse_from(["manual-browser", "--no-preset", "status"]).is_err());
         assert!(parse_from(["manual-browser", "--skip-preset", "status"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_parses_new_preset_subcommands_and_optional_timeout() {
+        let default_cli = parse_from(["manual-browser", "status"]).unwrap();
+        assert_eq!(default_cli.timeout, None);
+        assert_eq!(resolve_command_timeout_ms(&default_cli), 30_000);
+        assert_eq!(resolve_registry_timeout_ms(&default_cli), 15_000);
+
+        let capped_cli = parse_from(["manual-browser", "--timeout", "120000", "status"]).unwrap();
+        assert_eq!(resolve_command_timeout_ms(&capped_cli), 120_000);
+        assert_eq!(resolve_registry_timeout_ms(&capped_cli), 60_000);
+
+        let valid_cases: &[&[&str]] = &[
+            &["manual-browser", "preset", "explore", "capture", "--note", "Export modal"],
+            &["manual-browser", "preset", "init", "foo", "--with-meta"],
+            &["manual-browser", "preset", "draft", "foo", "--with-meta"],
+            &["manual-browser", "preset", "verify"],
+            &["manual-browser", "preset", "verify", "foo", "--live", "--strict"],
+            &["manual-browser", "preset", "search", "docs", "--tag", "wiki", "--status", "healthy"],
+            &["manual-browser", "preset", "install", "demo", "--dry-run"],
+            &["manual-browser", "preset", "install", "github:org/repo/presets/demo@main", "--yes"],
+            &["manual-browser", "preset", "update", "--all", "--yes"],
+            &["manual-browser", "preset", "update", "demo", "--force"],
+            &["manual-browser", "preset", "remove", "demo", "--yes"],
+            &["manual-browser", "preset", "report", "demo", "--status", "working"],
+            &["manual-browser", "preset", "report", "demo", "--status", "broken", "--reason", "selector-changed", "--note", "Renamed"],
+        ];
+        for args in valid_cases {
+            let parsed = parse_from(*args).unwrap_or_else(|e| panic!("failed {args:?}: {e}"));
+            to_daemon_command(&parsed).unwrap_or_else(|e| panic!("invalid {args:?}: {e}"));
+        }
+
+        // Validation errors
+        for bad in [
+            &["manual-browser", "preset", "verify", "--live"][..],
+            &["manual-browser", "preset", "update"][..],
+            &["manual-browser", "preset", "update", "demo", "--all"][..],
+            &["manual-browser", "preset", "report", "demo", "--status", "broken"][..],
+            &["manual-browser", "preset", "report", "demo", "--status", "working", "--reason", "other"][..],
+            &["manual-browser", "preset", "search", "--limit", "101"][..],
+        ] {
+            let parsed = parse_from(bad).unwrap();
+            assert_eq!(to_daemon_command(&parsed).unwrap_err().exit_code(), 2, "expected exit 2 for {bad:?}");
+        }
     }
 }

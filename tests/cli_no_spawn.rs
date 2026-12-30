@@ -276,4 +276,86 @@ fn test_preset_cli_subcommands_no_spawn() {
         no_preset_out.status.code(),
         String::from_utf8_lossy(&no_preset_out.stderr)
     );
+
+    // 8. New preset commands (`verify`, `explore capture`, `search`, `install`, `update`, `remove`, `report`)
+    // never spawn Chrome or create session files.
+    let verify_ok = run_cli(&home, &["--json", "preset", "verify", "my-site"]);
+    assert!(verify_ok.status.success());
+
+    let verify_live_offline = run_cli(
+        &home,
+        &[
+            "--isolated",
+            "--chrome-path",
+            "/nonexistent/chrome",
+            "--json",
+            "preset",
+            "verify",
+            "my-site",
+            "--live",
+        ],
+    );
+    assert!(!verify_live_offline.status.success());
+
+    let capture_offline = run_cli(
+        &home,
+        &[
+            "--isolated",
+            "--chrome-path",
+            "/nonexistent/chrome",
+            "--json",
+            "preset",
+            "explore",
+            "capture",
+            "--note",
+            "Offline check",
+        ],
+    );
+    assert!(!capture_offline.status.success());
+
+    let report_no_token = run_cli(
+        &home,
+        &[
+            "--json",
+            "preset",
+            "report",
+            "my-site",
+            "--status",
+            "broken",
+            "--reason",
+            "selector-changed",
+            "--registry",
+            "http://127.0.0.1:9",
+        ],
+    );
+    assert!(!report_no_token.status.success());
+    let report_val: Value = serde_json::from_slice(&report_no_token.stdout).unwrap();
+    assert_eq!(report_val["error"]["code"], "registry_error");
+
+    let search_offline = run_cli(
+        &home,
+        &[
+            "--json",
+            "preset",
+            "search",
+            "demo",
+            "--registry",
+            "http://127.0.0.1:9",
+        ],
+    );
+    assert!(!search_offline.status.success());
+
+    let install_bad = run_cli(&home, &["--json", "preset", "install", "npm:@scope/pkg"]);
+    assert_eq!(install_bad.status.code(), Some(2));
+
+    let update_local = run_cli(&home, &["--json", "preset", "update", "my-site"]);
+    assert_eq!(update_local.status.code(), Some(2));
+
+    let remove_no_yes = run_cli(&home, &["--json", "preset", "remove", "my-site", "--user"]);
+    assert_eq!(remove_no_yes.status.code(), Some(2));
+
+    assert!(
+        !home.0.join("sessions").exists(),
+        "new preset subcommands must never spawn daemon/session directory"
+    );
 }
