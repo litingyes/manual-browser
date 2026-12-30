@@ -608,6 +608,55 @@ impl PresetSessionState {
         self.handoff_pending = Some(state);
     }
 
+    /// Verifies one tab's real main URL strictly, subframe URLs non-strictly, and AX texts
+    /// without mutating `handoff_pending`.
+    pub fn check_resume_blocker(
+        &self,
+        target_id: Option<&str>,
+        main_url: &str,
+        subframe_urls: &[String],
+        ax_texts: &[String],
+    ) -> Option<AppError> {
+        let compiled = self.handle.compiled();
+        let trimmed_main = main_url.trim();
+        let main_hit = (!trimmed_main.is_empty())
+            .then(|| {
+                scan_page_signals(
+                    self.name(),
+                    compiled,
+                    &[trimmed_main.to_string()],
+                    &[],
+                    target_id,
+                    trimmed_main,
+                    0,
+                    true,
+                )
+            })
+            .flatten();
+        let hit = main_hit.or_else(|| {
+            scan_page_signals(
+                self.name(),
+                compiled,
+                subframe_urls,
+                ax_texts,
+                target_id,
+                trimmed_main,
+                0,
+                false,
+            )
+        })?;
+        Some(build_resume_refused_error(
+            self.name(),
+            &hit.0,
+            self.handoff_pending.as_ref(),
+        ))
+    }
+
+    /// Clears `handoff_pending` without re-scanning after all live tabs have been verified clean.
+    pub fn clear_handoff(&mut self) -> Option<HandoffState> {
+        self.handoff_pending.take()
+    }
+
     /// Verifies live URLs and AX texts across all tabs and clears `handoff_pending` only when clean.
     pub fn try_resume(
         &mut self,

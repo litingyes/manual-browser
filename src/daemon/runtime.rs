@@ -239,8 +239,10 @@ impl SessionRuntime {
                         &opts.connection_mode,
                         None,
                     );
-                    if let Some(ref u) = meta.last_url {
-                        if !u.is_empty() && !u.eq_ignore_ascii_case("about:blank") {
+                    let live_target_url =
+                        pick_retained_target_url(&live_targets, &tid, meta.last_url.as_deref());
+                    if let Some(u) = live_target_url {
+                        if !u.eq_ignore_ascii_case("about:blank") {
                             match state.evaluate_nav_pre(u) {
                                 NavPreDecision::Allow => {}
                                 NavPreDecision::Blocked(err) => return Err(err),
@@ -250,7 +252,7 @@ impl SessionRuntime {
                                         rule_id: None,
                                         matched_pattern: Some(reason_pattern),
                                         target_id: Some(tid.clone()),
-                                        url: u.clone(),
+                                        url: u.to_string(),
                                         target_name: None,
                                         detected_at_ms: now_unix_ms(),
                                     });
@@ -286,10 +288,14 @@ impl SessionRuntime {
                     )
                 };
 
+                let retained_last_url =
+                    pick_retained_target_url(&live_targets, &tid, meta.last_url.as_deref())
+                        .map(str::to_string);
+
                 (
                     tid,
                     live_owned,
-                    meta.last_url.clone(),
+                    retained_last_url,
                     explicit_pace,
                     preset_state,
                     exploring,
@@ -468,33 +474,11 @@ impl SessionRuntime {
                 );
             }
             if !is_close {
-                if let Some(ref preset_name) = req.preset {
-                    if let Err(err) = self
-                        .apply_request_preset(preset_name, req.project_presets_dir.as_deref())
-                        .await
-                    {
-                        return (
-                            IpcResponse::err(req_id, err, self.response_meta(start)),
-                            None,
-                        );
-                    }
-                } else if let Some(ref project_dir) = req.project_presets_dir {
-                    self.project_presets_dir = Some(project_dir.clone());
-                }
-
-                if self.guide_hint_pending {
-                    self.guide_hint_pending = false;
-                    self.preset_newly_attached = true;
-                }
-
-                if let Some(pace) = req.pace {
-                    self.explicit_pace = Some(pace);
-                    self.sync_effective_pace();
-                    let _ = self.persist_meta();
-                }
-
-                if req.explore && !self.exploring {
-                    if let Err(err) = self.enable_explore(false) {
+                // Reject preset name mismatches before touching CDP or session state.
+                if let (Some(requested), Some(state)) = (&req.preset, &self.preset_state) {
+                    if requested != state.name() {
+                        let err =
+                            session_preset_mismatch_error(&self.session, state.name(), requested);
                         return (
                             IpcResponse::err(req_id, err, self.response_meta(start)),
                             None,
@@ -544,12 +528,52 @@ impl SessionRuntime {
             }
         }
 
-        if !PresetSessionState::is_allowed_during_handoff(guarded_command_kind(&req.command)) {
+        // Enforce handoff gate BEFORE mutating `exploring`, `explicit_pace`, preset binding, or `daemon.meta.json`.
+        if !is_close
+            && !is_shutdown
+            && !PresetSessionState::is_allowed_during_handoff(guarded_command_kind(&req.command))
+        {
             if let Some(err) = self.preset_state.as_ref().and_then(|s| s.handoff_error()) {
                 return (
                     IpcResponse::err(req_id, err, self.response_meta(start)),
                     None,
                 );
+            }
+        }
+
+        if !is_close && !is_shutdown {
+            if let Some(ref preset_name) = req.preset {
+                if let Err(err) = self
+                    .apply_request_preset(preset_name, req.project_presets_dir.as_deref())
+                    .await
+                {
+                    return (
+                        IpcResponse::err(req_id, err, self.response_meta(start)),
+                        None,
+                    );
+                }
+            } else if let Some(ref project_dir) = req.project_presets_dir {
+                self.project_presets_dir = Some(project_dir.clone());
+            }
+
+            if self.guide_hint_pending {
+                self.guide_hint_pending = false;
+                self.preset_newly_attached = true;
+            }
+
+            if let Some(pace) = req.pace {
+                self.explicit_pace = Some(pace);
+                self.sync_effective_pace();
+                let _ = self.persist_meta();
+            }
+
+            if req.explore && !self.exploring {
+                if let Err(err) = self.enable_explore(false) {
+                    return (
+                        IpcResponse::err(req_id, err, self.response_meta(start)),
+                        None,
+                    );
+                }
             }
         }
 
@@ -1095,26 +1119,14 @@ impl SessionRuntime {
 
         let hit = {
             let state = self.preset_state.as_mut()?;
-            // Check main URL strictly against allow_domains; check subframes/AX texts without
-            // failing benign third-party iframes against allow_domains.
-            let main_hit = state.evaluate_page_signals(
-                &[main_url.to_string()],
-                &[],
+            evaluate_signals_split_on_state(
+                state,
                 target_id.as_deref(),
                 main_url,
+                all_urls,
+                ax_texts,
                 now_ms,
-                true,
-            );
-            main_hit.or_else(|| {
-                state.evaluate_page_signals(
-                    all_urls,
-                    ax_texts,
-                    target_id.as_deref(),
-                    main_url,
-                    now_ms,
-                    false,
-                )
-            })
+            )
         };
 
         if let Some((ref handoff_state, _)) = hit {
@@ -1415,8 +1427,15 @@ impl SessionRuntime {
     }
 
     async fn read_url_and_title(&self) -> Result<(String, String), AppError> {
-        let main_sid = self.frame_tree.page_session_id();
-        let hist_res = self.cdp.page_get_navigation_history(main_sid).await;
+        self.read_url_and_title_for_session(self.frame_tree.page_session_id())
+            .await
+    }
+
+    async fn read_url_and_title_for_session(
+        &self,
+        page_session_id: &str,
+    ) -> Result<(String, String), AppError> {
+        let hist_res = self.cdp.page_get_navigation_history(page_session_id).await;
         if let Ok(ref hist) = hist_res {
             let idx = hist
                 .get("currentIndex")
@@ -1437,7 +1456,9 @@ impl SessionRuntime {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                return Ok((url, title));
+                if !url.trim().is_empty() {
+                    return Ok((url, title));
+                }
             }
         } else if let Err(ref err) = hist_res {
             if !is_method_not_found(err) {
@@ -1445,7 +1466,7 @@ impl SessionRuntime {
             }
         }
 
-        let tree = self.cdp.page_get_frame_tree(main_sid).await?;
+        let tree = self.cdp.page_get_frame_tree(page_session_id).await?;
         let url = tree
             .pointer("/frameTree/frame/url")
             .and_then(Value::as_str)
@@ -3061,15 +3082,46 @@ impl SessionRuntime {
         Ok(json!({ "closed": tid }))
     }
 
+    async fn collect_tab_resume_signals(
+        &self,
+        frame_tree: &FrameSessionTree,
+        fallback_url: &str,
+    ) -> Result<TabResumeSignals, AppError> {
+        let main_url = self
+            .read_url_and_title_for_session(frame_tree.page_session_id())
+            .await
+            .ok()
+            .map(|(u, _)| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .or_else(|| {
+                let trimmed = fallback_url.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            })
+            .unwrap_or_default();
+
+        let signals = collect_page_signals(&self.cdp, frame_tree).await?;
+        // Never promote a subframe URL into main_url when the main frame URL is empty.
+        let subframe_urls = signals
+            .urls
+            .into_iter()
+            .filter(|u| main_url.is_empty() || u != &main_url)
+            .collect();
+        Ok(TabResumeSignals {
+            main_url,
+            subframe_urls,
+            ax_texts: signals.ax_texts,
+        })
+    }
+
     async fn collect_inactive_tab_signals(
         &self,
         target_id: &str,
         fallback_url: &str,
-    ) -> Result<PageSignals, AppError> {
+    ) -> Result<Option<TabResumeSignals>, AppError> {
         let mut temp_rx = self.cdp.subscribe_events();
         let mut temp_tree = match attach_and_init_page(&self.cdp, target_id).await {
             Ok(tree) => tree,
-            Err(err) if is_session_gone_error(&err) => return Ok(PageSignals::default()),
+            Err(err) if is_session_gone_error(&err) => return Ok(None),
             Err(err) => return Err(err),
         };
 
@@ -3078,7 +3130,8 @@ impl SessionRuntime {
                 temp_tree.apply_event(&ev);
             }
             let _ = drain_and_init_child_sessions(&self.cdp, &mut temp_tree).await;
-            collect_page_signals(&self.cdp, &temp_tree).await
+            self.collect_tab_resume_signals(&temp_tree, fallback_url)
+                .await
         }
         .await;
 
@@ -3102,13 +3155,8 @@ impl SessionRuntime {
             .await;
 
         match collect_res {
-            Ok(mut signals) => {
-                if signals.urls.is_empty() && !fallback_url.is_empty() {
-                    signals.urls.push(fallback_url.to_string());
-                }
-                Ok(signals)
-            }
-            Err(err) if is_session_gone_error(&err) => Ok(PageSignals::default()),
+            Ok(signals) => Ok(Some(signals)),
+            Err(err) if is_session_gone_error(&err) => Ok(None),
             Err(err) => Err(err),
         }
     }
@@ -3127,19 +3175,14 @@ impl SessionRuntime {
         let active_tid = (!self.frame_tree.is_target_gone())
             .then(|| self.frame_tree.target_id().to_string());
 
-        let mut main_tab_urls: Vec<String> = Vec::new();
-        let mut iframe_urls: Vec<String> = Vec::new();
-        let mut all_ax_texts: Vec<String> = Vec::new();
-
+        let mut tabs_to_check: Vec<(String, TabResumeSignals)> = Vec::with_capacity(live.len());
         for target in &live {
             let signals = if active_tid.as_deref() == Some(target.target_id.as_str()) {
-                match collect_page_signals(&self.cdp, &self.frame_tree).await {
-                    Ok(mut s) => {
-                        if s.urls.is_empty() && !target.url.is_empty() {
-                            s.urls.push(target.url.clone());
-                        }
-                        s
-                    }
+                match self
+                    .collect_tab_resume_signals(&self.frame_tree, &target.url)
+                    .await
+                {
+                    Ok(s) => s,
                     Err(err) if is_session_gone_error(&err) => {
                         let _ = self.map_main_session_err(err);
                         continue;
@@ -3147,50 +3190,31 @@ impl SessionRuntime {
                     Err(err) => return Err(err),
                 }
             } else {
-                self.collect_inactive_tab_signals(&target.target_id, &target.url)
+                match self
+                    .collect_inactive_tab_signals(&target.target_id, &target.url)
                     .await?
-            };
-
-            if let Some((main_url, rest)) = signals.urls.split_first() {
-                main_tab_urls.push(main_url.clone());
-                for iframe_url in rest {
-                    if !iframe_url.is_empty() && !iframe_urls.contains(iframe_url) {
-                        iframe_urls.push(iframe_url.clone());
-                    }
+                {
+                    Some(s) => s,
+                    None => continue,
                 }
-            } else if !target.url.is_empty() {
-                main_tab_urls.push(target.url.clone());
-            }
-            all_ax_texts.extend(signals.ax_texts);
+            };
+            tabs_to_check.push((target.target_id.clone(), signals));
         }
 
-        // Verify subframe URLs against deny_urls/handoff_urls without rejecting benign third-party CDNs.
-        if !iframe_urls.is_empty() {
-            let ref_url = main_tab_urls
-                .first()
-                .map(String::as_str)
-                .unwrap_or("about:blank");
-            let iframe_hit = self
-                .preset_state
-                .as_mut()
-                .expect("checked is_some")
-                .evaluate_page_signals(
-                    &iframe_urls,
-                    &[],
-                    active_tid.as_deref(),
-                    ref_url,
-                    now_unix_ms(),
-                    false,
-                );
-            if let Some((_, err)) = iframe_hit {
-                let _ = self.persist_meta();
-                return Err(err);
-            }
-        }
-
+        // Check every tab without mutating `handoff_pending`, attributing any blocker accurately.
         let (preset_name, cleared) = {
             let state = self.preset_state.as_mut().expect("checked is_some");
-            let cleared = state.try_resume(&main_tab_urls, &all_ax_texts)?;
+            for (tid, sig) in &tabs_to_check {
+                if let Some(err) = state.check_resume_blocker(
+                    Some(tid.as_str()),
+                    &sig.main_url,
+                    &sig.subframe_urls,
+                    &sig.ax_texts,
+                ) {
+                    return Err(err);
+                }
+            }
+            let cleared = state.clear_handoff();
             (state.name().to_string(), cleared)
         };
         let _ = self.persist_meta();
@@ -3349,6 +3373,60 @@ async fn resolve_connection(
             }
         }
     }
+}
+
+struct TabResumeSignals {
+    main_url: String,
+    subframe_urls: Vec<String>,
+    ax_texts: Vec<String>,
+}
+
+fn pick_retained_target_url<'a>(
+    live_targets: &'a [TargetInfo],
+    target_id: &str,
+    meta_last_url: Option<&'a str>,
+) -> Option<&'a str> {
+    live_targets
+        .iter()
+        .find(|t| t.target_id == target_id)
+        .map(|t| t.url.trim())
+        .filter(|u| !u.is_empty())
+        .or_else(|| meta_last_url.map(str::trim).filter(|u| !u.is_empty()))
+}
+
+fn evaluate_signals_split_on_state(
+    state: &mut PresetSessionState,
+    target_id: Option<&str>,
+    main_url: &str,
+    all_urls: &[String],
+    ax_texts: &[String],
+    now_ms: u64,
+) -> Option<(HandoffState, AppError)> {
+    // Check main URL strictly against allow_domains only when non-empty so an unavailable URL
+    // never triggers a spurious DisallowedScheme redirect handoff; still scan subframes/AX texts.
+    let trimmed_main = main_url.trim();
+    let main_hit = (!trimmed_main.is_empty())
+        .then(|| {
+            state.evaluate_page_signals(
+                &[trimmed_main.to_string()],
+                &[],
+                target_id,
+                trimmed_main,
+                now_ms,
+                true,
+            )
+        })
+        .flatten();
+    main_hit.or_else(|| {
+        state.evaluate_page_signals(
+            all_urls,
+            ax_texts,
+            target_id,
+            trimmed_main,
+            now_ms,
+            false,
+        )
+    })
 }
 
 fn infer_preset_source(home: &Path, preset_dir: &Path) -> PresetSource {
@@ -3662,5 +3740,183 @@ mod tests {
                 "expected {cmd:?} to be blocked during handoff"
             );
         }
+    }
+
+    fn make_test_preset_state(label: &str, toml: &str) -> (PresetSessionState, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("mb-rt-preset-{label}-{}", Uuid::new_v4().simple()));
+        let preset_dir = dir.join("presets").join("demo");
+        std::fs::create_dir_all(&preset_dir).unwrap();
+        std::fs::write(preset_dir.join("preset.toml"), toml).unwrap();
+        let handle = load_preset_from_dir(&preset_dir, PresetSource::User).unwrap();
+        let state = PresetSessionState::new(
+            handle,
+            PresetBinding::Explicit,
+            &dir,
+            &ConnectionMode::Isolated,
+            None,
+        );
+        (state, dir)
+    }
+
+    #[test]
+    fn test_evaluate_signals_split_skips_strict_check_on_empty_main_url() {
+        let toml = r#"
+schema_version = 1
+name = "demo"
+domains = ["flow.google.com"]
+
+[access]
+handoff_urls = ["*.recaptcha.net/*"]
+handoff_text_patterns = ["Verify you are human"]
+"#;
+        let (mut state, dir) = make_test_preset_state("empty-main", toml);
+
+        // Empty main URL + benign subframe/AX text must NOT trigger spurious DisallowedScheme handoff.
+        assert!(
+            evaluate_signals_split_on_state(
+                &mut state,
+                Some("T1"),
+                "",
+                &["https://cdn.example.net/widget.js".to_string()],
+                &["Loading...".to_string()],
+                1000,
+            )
+            .is_none()
+        );
+        assert!(state.handoff_pending().is_none());
+
+        // Empty main URL MUST still detect handoff text and subframe handoff_urls non-strictly.
+        let hit_text = evaluate_signals_split_on_state(
+            &mut state,
+            Some("T1"),
+            "   ",
+            &[],
+            &["Please Verify you are human".to_string()],
+            2000,
+        );
+        assert!(hit_text.is_some());
+        assert_eq!(
+            state.handoff_pending().unwrap().trigger_kind,
+            HandoffTriggerKind::Text
+        );
+
+        let (mut state2, dir2) = make_test_preset_state("empty-main-iframe", toml);
+        let hit_iframe = evaluate_signals_split_on_state(
+            &mut state2,
+            Some("T2"),
+            "",
+            &["https://www.recaptcha.net/recaptcha/api2/anchor".to_string()],
+            &[],
+            3000,
+        );
+        assert!(hit_iframe.is_some());
+        assert_eq!(
+            state2.handoff_pending().unwrap().target_id.as_deref(),
+            Some("T2")
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    #[test]
+    fn test_pick_retained_target_url_prefers_live_target_over_stale_meta() {
+        let targets = vec![
+            TargetInfo {
+                target_id: "T1".to_string(),
+                target_type: "page".to_string(),
+                title: "Live".to_string(),
+                url: "https://evil.example.com/manual".to_string(),
+                attached: false,
+                opener_id: None,
+                parent_frame_id: None,
+            },
+            TargetInfo {
+                target_id: "T2".to_string(),
+                target_type: "page".to_string(),
+                title: "Empty".to_string(),
+                url: "   ".to_string(),
+                attached: false,
+                opener_id: None,
+                parent_frame_id: None,
+            },
+        ];
+
+        assert_eq!(
+            pick_retained_target_url(&targets, "T1", Some("https://flow.google.com/")),
+            Some("https://evil.example.com/manual")
+        );
+        assert_eq!(
+            pick_retained_target_url(&targets, "T2", Some("https://flow.google.com/")),
+            Some("https://flow.google.com/")
+        );
+        assert_eq!(
+            pick_retained_target_url(&targets, "missing", Some("https://flow.google.com/")),
+            Some("https://flow.google.com/")
+        );
+        assert_eq!(pick_retained_target_url(&targets, "missing", None), None);
+    }
+
+    #[test]
+    fn test_check_resume_blocker_preserves_pending_and_attributes_tab() {
+        let toml = r#"
+schema_version = 1
+name = "demo"
+domains = ["flow.google.com"]
+
+[access]
+handoff_urls = ["*.recaptcha.net/*"]
+"#;
+        let (mut state, dir) = make_test_preset_state("resume-blocker", toml);
+        let original = HandoffState {
+            trigger_kind: HandoffTriggerKind::Action,
+            rule_id: Some("confirm-gen".to_string()),
+            matched_pattern: None,
+            target_id: Some("tab-active".to_string()),
+            url: "https://flow.google.com/studio".to_string(),
+            target_name: Some("Generate".to_string()),
+            detected_at_ms: 123_456,
+        };
+        state.set_handoff(original.clone());
+
+        // Empty main URL with benign CDN subframe must NOT falsely refuse resume.
+        assert!(
+            state
+                .check_resume_blocker(
+                    Some("tab-bg"),
+                    "",
+                    &["https://cdn.example.net/widget.js".to_string()],
+                    &["Ready".to_string()],
+                )
+                .is_none()
+        );
+
+        // Inactive-tab blocking iframe attributes tab-bg, uses resume-refused message, and preserves original handoff_pending.
+        let err = state
+            .check_resume_blocker(
+                Some("tab-bg"),
+                "https://flow.google.com/other",
+                &["https://www.recaptcha.net/recaptcha/api2/anchor".to_string()],
+                &[],
+            )
+            .expect("expected resume refusal");
+        assert_eq!(err.code, ErrorCode::HandoffRequired);
+        assert!(
+            err.message.starts_with("cannot resume preset 'demo':"),
+            "unexpected message: {}",
+            err.message
+        );
+        let details = err.details.unwrap();
+        assert_eq!(details["blocking"]["target_id"], "tab-bg");
+        assert_eq!(
+            details["blocking"]["url"],
+            "https://www.recaptcha.net/recaptcha/api2/anchor"
+        );
+        assert_eq!(details["pending_handoff"]["rule_id"], "confirm-gen");
+        assert_eq!(details["pending_handoff"]["detected_at_ms"], 123_456);
+        assert_eq!(state.handoff_pending(), Some(&original));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
