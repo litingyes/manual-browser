@@ -1,6 +1,7 @@
 pub mod draft;
 pub mod explore;
 pub mod ledger;
+pub mod lint;
 pub mod loader;
 pub mod matcher;
 pub mod meta;
@@ -13,6 +14,11 @@ pub use explore::{
     ExploreEvent, ExploreRecorder, ExploreSummary, HostCount, InteractionSummary, RouteEntry,
 };
 pub use ledger::{LedgerCheckOutcome, LedgerScope, LedgerUsage, PresetLedger};
+pub use lint::{
+    LintContext, LintFinding, LintSeverity, MAX_REPORT_NOTE_CHARS, contains_secret_or_token,
+    is_invisible_or_bidi_char, lint_preset_dir, lint_text_file, scrub_report_note,
+    strip_invisible_and_bidi,
+};
 pub use loader::{
     discover_presets, find_project_presets_dir, load_preset_by_name, load_preset_from_dir,
     match_presets_for_host, AutoMatchResult, DiscoveredPresetEntry, LoadedPresetHandle,
