@@ -528,9 +528,15 @@ impl SessionRuntime {
             }
         }
 
+        let is_handoff_pending = self
+            .preset_state
+            .as_ref()
+            .is_some_and(|s| s.handoff_error().is_some());
+
         // Enforce handoff gate BEFORE mutating `exploring`, `explicit_pace`, preset binding, or `daemon.meta.json`.
         if !is_close
             && !is_shutdown
+            && is_handoff_pending
             && !PresetSessionState::is_allowed_during_handoff(guarded_command_kind(&req.command))
         {
             if let Some(err) = self.preset_state.as_ref().and_then(|s| s.handoff_error()) {
@@ -541,7 +547,7 @@ impl SessionRuntime {
             }
         }
 
-        if !is_close && !is_shutdown {
+        if !is_close && !is_shutdown && !is_handoff_pending {
             if let Some(ref preset_name) = req.preset {
                 if let Err(err) = self
                     .apply_request_preset(preset_name, req.project_presets_dir.as_deref())
@@ -1031,6 +1037,16 @@ impl SessionRuntime {
         }
     }
 
+    fn populate_handoff_target_id(&self, state: &mut HandoffState, error: &mut AppError) {
+        if state.target_id.is_none() && !self.frame_tree.is_target_gone() {
+            let tid = self.frame_tree.target_id().to_string();
+            state.target_id = Some(tid.clone());
+            if let Some(obj) = error.details.as_mut().and_then(Value::as_object_mut) {
+                obj.insert("target_id".to_string(), json!(tid));
+            }
+        }
+    }
+
     async fn check_budget_no_sleep(
         &mut self,
         req_timeout_ms: u64,
@@ -1042,7 +1058,11 @@ impl SessionRuntime {
         match state.evaluate_write_pre(now_ms, req_timeout_ms, None)? {
             PolicyDecision::Allow { .. } | PolicyDecision::SleepThenAllow { .. } => Ok(()),
             PolicyDecision::Blocked(err) | PolicyDecision::RateLimited(err) => Err(err),
-            PolicyDecision::Handoff { state, error } => {
+            PolicyDecision::Handoff {
+                mut state,
+                mut error,
+            } => {
+                self.populate_handoff_target_id(&mut state, &mut error);
                 let url = state.url.clone();
                 if let Some(ref mut ps) = self.preset_state {
                     ps.set_handoff(state.clone());
@@ -1078,7 +1098,11 @@ impl SessionRuntime {
                 Ok(Some(matched_cooldown_rule_ids))
             }
             PolicyDecision::Blocked(err) | PolicyDecision::RateLimited(err) => Err(err),
-            PolicyDecision::Handoff { state, error } => {
+            PolicyDecision::Handoff {
+                mut state,
+                mut error,
+            } => {
+                self.populate_handoff_target_id(&mut state, &mut error);
                 let url = state.url.clone();
                 if let Some(ref mut ps) = self.preset_state {
                     ps.set_handoff(state.clone());
@@ -1130,8 +1154,8 @@ impl SessionRuntime {
         };
 
         if let Some((ref handoff_state, _)) = hit {
-            let _ = self.persist_meta();
             if !was_pending {
+                let _ = self.persist_meta();
                 self.record_explore_signal(main_url, handoff_state);
             }
         }
@@ -1144,11 +1168,7 @@ impl SessionRuntime {
         }
         let signals = match collect_page_signals(&self.cdp, &self.frame_tree).await {
             Ok(s) => s,
-            Err(err) if is_session_gone_error(&err) => return Err(self.map_main_session_err(err)),
-            Err(_) => PageSignals {
-                urls: vec![main_url.to_string()],
-                ax_texts: Vec::new(),
-            },
+            Err(err) => return Err(self.map_main_session_err(err)),
         };
         Ok(self
             .evaluate_signals_split(main_url, &signals.urls, &signals.ax_texts)
@@ -1167,13 +1187,7 @@ impl SessionRuntime {
         let signals = if needs_ax_texts {
             match collect_page_signals(&self.cdp, &self.frame_tree).await {
                 Ok(s) => s,
-                Err(err) if is_session_gone_error(&err) => {
-                    return Err(self.map_main_session_err(err));
-                }
-                Err(_) => PageSignals {
-                    urls: vec![main_url.to_string()],
-                    ax_texts: Vec::new(),
-                },
+                Err(err) => return Err(self.map_main_session_err(err)),
             }
         } else {
             let mut urls = vec![main_url.to_string()];
@@ -2684,10 +2698,7 @@ impl SessionRuntime {
                 focused_role_name = match collect_focused_ax_node(&self.cdp, &self.frame_tree).await
                 {
                     Ok(v) => v,
-                    Err(err) if is_session_gone_error(&err) => {
-                        return Err(self.map_main_session_err(err));
-                    }
-                    Err(_) => None,
+                    Err(err) => return Err(self.map_main_session_err(err)),
                 };
             }
             let target = ActionTarget {

@@ -376,7 +376,12 @@ fn build_ipc_request(
         DaemonCommand::Status | DaemonCommand::PresetStatus | DaemonCommand::ExploreStatus
     );
     let mut req = IpcRequest::new(command);
-    req.pace = explicit_pace;
+    if !matches!(
+        req.command,
+        DaemonCommand::PresetStatus | DaemonCommand::ExploreStatus
+    ) {
+        req.pace = explicit_pace;
+    }
     req.connection_mode = explicit_mode;
     req.seed = cli.seed;
     req.timeout_ms = Some(cli.timeout);
@@ -449,5 +454,21 @@ mod tests {
         assert_eq!(open_req.preset.as_deref(), Some("google-flow"));
         assert_eq!(open_req.project_presets_dir.as_deref(), Some(presets_dir));
         assert!(open_req.explore);
+
+        for ro_cmd in [DaemonCommand::PresetStatus, DaemonCommand::ExploreStatus] {
+            let ro_req = build_ipc_request(
+                &cli,
+                ro_cmd,
+                Some(PacePreset::Careful),
+                Some(ConnectionMode::Isolated),
+                Some(presets_dir),
+            );
+            assert_eq!(ro_req.pace, None);
+            assert_eq!(ro_req.preset, None);
+            assert_eq!(ro_req.project_presets_dir, None);
+            assert!(!ro_req.explore);
+            assert_eq!(ro_req.connection_mode, Some(ConnectionMode::Isolated));
+            assert_eq!(ro_req.seed, Some(42));
+        }
     }
 }

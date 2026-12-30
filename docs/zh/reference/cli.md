@@ -79,7 +79,7 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 - `preset guide <name>` —— 输出预设目录中的 `guide.md` 操作说明。
 - `preset init <name> [--domain <host>] [--project | --user] [--force]` —— 初始化空白预设模板（`preset.toml` + `guide.md`，`--domain` 默认 `example.com`）。
 - `preset validate [name]` —— 校验单个或全部已发现预设；存在任何错误时以退出码 `2`（`preset_invalid`）失败。
-- `preset resume` —— 重新检查全部存活的自有标签页，并在 `handoff_required` 解除后恢复会话（未运行会话时不冷启动守护进程）。
+- `preset resume` —— 在核验所有受管标签页均干净后解除 `handoff_required` 暂停（未运行会话时不冷启动守护进程）。
 - `preset explore start [--fresh]` —— 在运行中会话开启探索日志记录（`--fresh` 会先清空原有日志）。
 - `preset explore stop` —— 停止当前会话的探索日志记录。
 - `preset explore status` —— 查询当前会话探索记录状态、日志路径、事件数与生效节奏。

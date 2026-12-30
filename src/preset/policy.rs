@@ -287,6 +287,10 @@ impl PresetSessionState {
             now_ms,
             strict_domain_check,
         )?;
+        if let Some(existing) = self.handoff_pending.clone() {
+            let err = build_handoff_error(self.name(), &existing, None);
+            return Some((existing, err));
+        }
         self.handoff_pending = Some(state.clone());
         Some((state, error))
     }
@@ -937,7 +941,7 @@ fn rule_matches_target(
         }
     }
 
-    if !rule.match_key.is_empty() {
+    if target.command == ActionCommand::Press && !rule.match_key.is_empty() {
         let Some(key) = target.key else {
             return false;
         };
@@ -1562,6 +1566,9 @@ handoff_text_regex = ["security\\s+check\\s+#\\d+"]
         assert_eq!(iframe_state.matched_pattern.as_deref(), Some("*.recaptcha.net/*"));
         assert_eq!(iframe_err.code, ErrorCode::HandoffRequired);
 
+        // Clear the iframe handoff before testing an independent off-domain redirect trigger.
+        session.clear_handoff();
+
         // Off-domain redirect caught when strict_domain_check = true
         let (redir_state, redir_err) = session
             .evaluate_page_signals(
@@ -2008,5 +2015,125 @@ min_interval_secs = 60
             }
             other => panic!("expected budget_per_hour to beat shorter rule cooldown, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_multicommand_rule_applies_match_key_only_to_press() {
+        let tmp = TempDir::new("multicommand-key");
+        let toml = r#"
+schema_version = 1
+name = "multi-key"
+domains = ["flow.google.com"]
+
+[[action_rules]]
+id = "guard-generate"
+commands = ["click", "dblclick", "press"]
+match_role = ["button"]
+match_name_regex = "(?i)generate"
+match_key = ["Enter", "Space"]
+mode = "deny"
+message = "Generate blocked"
+"#;
+        let (session, _) = make_session(&tmp, "multi-key", toml, ConnectionMode::Isolated, None);
+        let base_ms = 1_700_000_000_000u64;
+
+        let click_target = ActionTarget {
+            command: ActionCommand::Click,
+            current_url: "https://flow.google.com/studio",
+            ref_id: Some("@e1"),
+            role: Some("button"),
+            name: Some("Generate"),
+            key: None,
+        };
+        assert!(matches!(
+            session
+                .evaluate_write_pre(base_ms, 30_000, Some(&click_target))
+                .unwrap(),
+            PolicyDecision::Blocked(_)
+        ));
+
+        let press_enter = ActionTarget {
+            command: ActionCommand::Press,
+            key: Some("Enter"),
+            ..click_target
+        };
+        assert!(matches!(
+            session
+                .evaluate_write_pre(base_ms, 30_000, Some(&press_enter))
+                .unwrap(),
+            PolicyDecision::Blocked(_)
+        ));
+
+        let press_arrow = ActionTarget {
+            command: ActionCommand::Press,
+            key: Some("ArrowDown"),
+            ..click_target
+        };
+        assert!(matches!(
+            session
+                .evaluate_write_pre(base_ms, 30_000, Some(&press_arrow))
+                .unwrap(),
+            PolicyDecision::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn test_evaluate_page_signals_preserves_latched_action_handoff() {
+        let tmp = TempDir::new("preserve-handoff");
+        let toml = r#"
+schema_version = 1
+name = "preserve-demo"
+domains = ["flow.google.com"]
+
+[access]
+handoff_urls = ["accounts.google.com/*"]
+handoff_text_patterns = ["Verify you are human"]
+"#;
+        let original = HandoffState {
+            trigger_kind: HandoffTriggerKind::Action,
+            rule_id: Some("confirm-gen".to_string()),
+            matched_pattern: Some("(?i)generate".to_string()),
+            target_id: Some("tab-1".to_string()),
+            url: "https://flow.google.com/studio".to_string(),
+            target_name: Some("Generate".to_string()),
+            detected_at_ms: 1_700_000_000_123,
+        };
+        let (mut session, _) = make_session(
+            &tmp,
+            "preserve-demo",
+            toml,
+            ConnectionMode::Isolated,
+            Some(original.clone()),
+        );
+
+        let (text_state, text_err) = session
+            .evaluate_page_signals(
+                &["https://flow.google.com/studio".to_string()],
+                &["Please verify you are human".to_string()],
+                Some("tab-1"),
+                "https://flow.google.com/studio",
+                1_700_000_009_999,
+                false,
+            )
+            .expect("expected handoff error when text signal also matches");
+        assert_eq!(text_state, original);
+        assert_eq!(text_err.code, ErrorCode::HandoffRequired);
+        assert_eq!(text_err.details.unwrap()["rule_id"], "confirm-gen");
+        assert_eq!(session.handoff_pending(), Some(&original));
+
+        let (url_state, url_err) = session
+            .evaluate_page_signals(
+                &["https://accounts.google.com/signin".to_string()],
+                &[],
+                Some("tab-1"),
+                "https://accounts.google.com/signin",
+                1_700_000_010_000,
+                false,
+            )
+            .expect("expected handoff error when url signal also matches");
+        assert_eq!(url_state, original);
+        assert_eq!(url_err.code, ErrorCode::HandoffRequired);
+        assert_eq!(url_err.details.unwrap()["trigger_kind"], "action");
+        assert_eq!(session.handoff_pending(), Some(&original));
     }
 }

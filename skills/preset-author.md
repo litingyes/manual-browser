@@ -31,7 +31,7 @@ Preset names must match `^[a-z0-9][a-z0-9_-]{0,63}$`.
    - **`domains`**: host patterns used for automatic host-to-preset matching (supports `*.example.com` wildcards).
    - **`default_pace`**: optional `"brisk" | "natural" | "careful"` fallback when `--pace` is not explicitly passed.
    - **`[access]`**:
-     - `allow_domains`: permitted hosts while the preset is active (defaults to `domains`).
+     - `allow_domains`: permitted hosts while the preset is active (defaults to `domains` union any explicit host prefixes extracted from `handoff_urls`).
      - `deny_urls`: URL globs blocked with `preset_blocked`.
      - `handoff_urls`, `handoff_text_patterns`, `handoff_text_regex`: patterns (checked across main frames and OOPIFs) that pause automation with `handoff_required`.
    - **`[budget]`**: `min_write_interval_ms`, `on_min_interval` (`"sleep"` or `"reject"`), `max_writes_per_minute`, `max_writes_per_hour`, `max_writes_per_session`, and `persist_windows`.

@@ -325,12 +325,12 @@ pub enum PresetCommand {
     List,
     /// Show compiled details, file paths, validation state, and live status for a preset.
     Show {
-        /// Preset name (e.g. `google-flow`).
+        /// Preset name (e.g. `my-site`).
         name: String,
     },
     /// Print the `guide.md` agent playbook for a site preset.
     Guide {
-        /// Preset name (e.g. `google-flow`).
+        /// Preset name (e.g. `my-site`).
         name: String,
     },
     /// Initialize a new starter site preset (`preset.toml` + `guide.md`).

@@ -173,20 +173,26 @@ pub fn handle_preset_show_local(
     }
 }
 
+fn sanitize_read_only_preset_req(mut req: IpcRequest, command: DaemonCommand) -> IpcRequest {
+    req.command = command;
+    req.preset = None;
+    req.project_presets_dir = None;
+    req.explore = false;
+    req.pace = None;
+    req
+}
+
 /// Inspects a preset locally and merges live session status if a matching daemon is running.
 pub async fn handle_preset_show(
     name: &str,
     project_presets_dir: Option<&Path>,
     home: &Path,
     session: &SessionId,
-    mut status_req: IpcRequest,
+    status_req: IpcRequest,
     ipc_timeout: Duration,
 ) -> Result<(Value, Option<ResponseMeta>), AppError> {
     let mut data = handle_preset_show_local(name, project_presets_dir, home)?;
-    status_req.command = DaemonCommand::PresetStatus;
-    status_req.preset = None;
-    status_req.project_presets_dir = None;
-    status_req.explore = false;
+    let status_req = sanitize_read_only_preset_req(status_req, DaemonCommand::PresetStatus);
 
     let mut live_meta = None;
     if let Ok(Some(resp)) = send_without_spawn(home, session, &status_req, ipc_timeout).await {
@@ -490,11 +496,7 @@ pub async fn dispatch_preset_command(
                 send_explore_live(home, session, &req, ipc_timeout).await
             }
             PresetExploreCommand::Status => {
-                let mut req = base_req;
-                req.command = DaemonCommand::ExploreStatus;
-                req.preset = None;
-                req.project_presets_dir = None;
-                req.explore = false;
+                let req = sanitize_read_only_preset_req(base_req, DaemonCommand::ExploreStatus);
                 send_explore_live(home, session, &req, ipc_timeout).await
             }
         },
@@ -752,5 +754,30 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("manual-browser --explore open <url>"));
+    }
+
+    #[test]
+    fn test_read_only_preset_requests_clear_pace_preset_and_explore() {
+        use crate::config::{ConnectionMode, PacePreset};
+
+        for cmd in [DaemonCommand::PresetStatus, DaemonCommand::ExploreStatus] {
+            let mut dirty = IpcRequest::new(DaemonCommand::PresetResume);
+            dirty.pace = Some(PacePreset::Brisk);
+            dirty.preset = Some("demo".to_string());
+            dirty.project_presets_dir = Some(PathBuf::from("/tmp/repo/.manual-browser/presets"));
+            dirty.explore = true;
+            dirty.connection_mode = Some(ConnectionMode::Isolated);
+            dirty.seed = Some(77);
+            dirty.timeout_ms = Some(1234);
+
+            let sanitized = sanitize_read_only_preset_req(dirty, cmd);
+            assert_eq!(sanitized.pace, None);
+            assert_eq!(sanitized.preset, None);
+            assert_eq!(sanitized.project_presets_dir, None);
+            assert!(!sanitized.explore);
+            assert_eq!(sanitized.connection_mode, Some(ConnectionMode::Isolated));
+            assert_eq!(sanitized.seed, Some(77));
+            assert_eq!(sanitized.timeout_ms, Some(1234));
+        }
     }
 }

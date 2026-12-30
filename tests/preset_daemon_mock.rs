@@ -113,6 +113,7 @@ struct MockState {
     last_mouse_down: Option<(f64, f64)>,
     clicked_count: usize,
     pressed_keys: Vec<String>,
+    frame_tree_error: Option<String>,
 }
 
 impl MockState {
@@ -137,6 +138,7 @@ impl MockState {
             last_mouse_down: None,
             clicked_count: 0,
             pressed_keys: Vec::new(),
+            frame_tree_error: None,
         }
     }
 
@@ -260,6 +262,12 @@ fn handle_cdp_call(
     st.methods
         .push((session_id.clone(), method.to_string(), params.clone()));
     let mut events = Vec::new();
+
+    if method == "Page.getFrameTree" {
+        if let Some(msg) = st.frame_tree_error.clone() {
+            return (Err(json!({ "code": -32000, "message": msg })), events);
+        }
+    }
 
     let result = match method {
         "Target.getTargets" => {
@@ -1386,21 +1394,29 @@ handoff_text_patterns = ["verify you are human"]
     assert_eq!(meta_during.pace, PacePreset::Careful);
     assert_eq!(meta_during.explicit_pace, None);
 
-    // 4. snapshot still succeeds with handoff_required: true.
-    let snap_during = send_once(
-        &env.home_dir,
-        &session,
-        &IpcRequest::new(DaemonCommand::Snapshot {
-            interactive_only: true,
-            delta: false,
-            max_depth: None,
-        }),
-        Duration::from_secs(5),
-    )
-    .await
-    .unwrap();
+    // 4. snapshot still succeeds with handoff_required: true, and MUST NOT apply --explore / --pace.
+    let mut snap_during_req = IpcRequest::new(DaemonCommand::Snapshot {
+        interactive_only: true,
+        delta: false,
+        max_depth: None,
+    });
+    snap_during_req.explore = true;
+    snap_during_req.pace = Some(PacePreset::Brisk);
+    let snap_during = send_once(&env.home_dir, &session, &snap_during_req, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert!(snap_during.ok, "snapshot must stay allowed during handoff");
     assert_eq!(snap_during.meta.handoff_required, Some(true));
+    assert_eq!(snap_during.meta.exploring, None);
+    assert_eq!(snap_during.meta.pace, PacePreset::Careful);
+    assert!(
+        !explore_journal_path(&env.home_dir, &session).exists(),
+        "inspection command during handoff must not create explore journal"
+    );
+    let meta_after_snap = read_meta(&env.home_dir, &session).unwrap();
+    assert!(!meta_after_snap.exploring);
+    assert_eq!(meta_after_snap.pace, PacePreset::Careful);
+    assert_eq!(meta_after_snap.explicit_pace, None);
 
     // 5. Persist handoff across Shutdown { retain_target: true } + daemon restart.
     let shut_resp = send_once(
@@ -1974,6 +1990,291 @@ async fn test_explore_journal_to_draft_privacy_roundtrip() {
             );
         }
     }
+
+    assert_no_forbidden_cdp_calls(&mock);
+}
+
+#[tokio::test]
+async fn test_action_rule_handoff_target_id_provenance_and_fail_closed_signals() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("p-prov", true);
+    let mock = MockCdpServer::start().await;
+
+    write_preset_files(
+        &env.home_dir,
+        "prov-app",
+        r#"
+schema_version = 1
+name = "prov-app"
+domains = ["prov.example.com"]
+
+[access]
+allow_domains = ["prov.example.com"]
+handoff_text_patterns = ["verify you are human"]
+
+[[action_rules]]
+id = "confirm-gen"
+commands = ["click"]
+match_role = ["button"]
+match_name_regex = "(?i)^generate$"
+mode = "handoff"
+message = "Confirm generate manually"
+"#,
+        Some("# Provenance App\n"),
+    );
+
+    let session = SessionId::parse("prov-e2e").unwrap();
+    let mut opts = start_opts(session.clone(), &mock.ws_url, Some("prov-app"));
+    opts.exploring = true;
+    let handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(&env.home_dir, &session).await;
+
+    let open_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Open {
+            url: "https://prov.example.com/studio".to_string(),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(open_resp.ok, "open failed: {:?}", open_resp.error);
+
+    let snap_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Snapshot {
+            interactive_only: true,
+            delta: false,
+            max_depth: None,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(snap_resp.ok);
+    let snap_text = snap_resp.data.unwrap()["text"].as_str().unwrap().to_string();
+    let generate_ref = extract_ref(&snap_text, "Generate");
+    let submit_ref = extract_ref(&snap_text, "Submit");
+
+    // 1. Action-rule handoff must populate non-null target_id in error.details, daemon.meta.json, and PresetStatus.
+    let handoff_click = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Click {
+            ref_id: generate_ref,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(!handoff_click.ok);
+    let err = handoff_click.error.unwrap();
+    assert_eq!(err.code, ErrorCode::HandoffRequired);
+    assert_eq!(err.message, "Confirm generate manually");
+    let details = err.details.unwrap();
+    assert_eq!(details["trigger_kind"], "action");
+    assert_eq!(details["rule_id"], "confirm-gen");
+    assert_eq!(details["target_id"], "owned-1");
+
+    let meta_after_action = read_meta(&env.home_dir, &session).unwrap();
+    let original_handoff = meta_after_action
+        .handoff_pending
+        .expect("handoff_pending should be persisted");
+    assert_eq!(original_handoff.target_id.as_deref(), Some("owned-1"));
+    assert_eq!(original_handoff.rule_id.as_deref(), Some("confirm-gen"));
+
+    let preset_status = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::PresetStatus),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(preset_status.ok);
+    assert_eq!(
+        preset_status.data.unwrap()["handoff_pending"]["target_id"],
+        "owned-1"
+    );
+
+    // 2. Subsequent snapshot on a page containing a handoff text trigger must preserve Action provenance
+    //    and must not re-record a second signal event.
+    let captcha_sid = captcha_session_id_for_target("owned-1");
+    let attach_mark = mock.recorded_methods().len();
+    {
+        let mut st = mock.state.lock().unwrap();
+        st.targets
+            .iter_mut()
+            .find(|t| t.target_id == "owned-1")
+            .unwrap()
+            .captcha_oopif = true;
+    }
+    mock.emit_event(json!({
+        "method": "Target.attachedToTarget",
+        "sessionId": "sess-owned-1",
+        "params": {
+            "sessionId": captcha_sid,
+            "targetInfo": {
+                "targetId": captcha_frame_id_for_target("owned-1"),
+                "type": "iframe",
+                "url": "https://prov.example.com/verify-frame",
+            }
+        }
+    }));
+    let attach_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let status_poll = send_once(
+            &env.home_dir,
+            &session,
+            &IpcRequest::new(DaemonCommand::Status),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert!(status_poll.ok);
+        let initialized = mock.recorded_methods()[attach_mark..]
+            .iter()
+            .any(|(sid, method, _)| {
+                sid.as_deref() == Some(captcha_sid.as_str()) && method == "Accessibility.enable"
+            });
+        if initialized {
+            break;
+        }
+        assert!(
+            Instant::now() < attach_deadline,
+            "daemon did not initialize {captcha_sid} within 2s"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let snap_during = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Snapshot {
+            interactive_only: true,
+            delta: false,
+            max_depth: None,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(snap_during.ok);
+    assert_eq!(snap_during.meta.handoff_required, Some(true));
+
+    let meta_after_snap = read_meta(&env.home_dir, &session).unwrap();
+    assert_eq!(
+        meta_after_snap.handoff_pending,
+        Some(original_handoff.clone())
+    );
+    let journal_raw =
+        std::fs::read_to_string(explore_journal_path(&env.home_dir, &session)).unwrap();
+    let signal_lines = journal_raw
+        .lines()
+        .filter(|line| line.contains("\"handoff:"))
+        .count();
+    assert_eq!(
+        signal_lines, 1,
+        "snapshot during handoff must not append a duplicate signal:\n{journal_raw}"
+    );
+
+    // Clear the mock iframe and resume so we can verify fail-closed signal collection errors.
+    {
+        let mut st = mock.state.lock().unwrap();
+        st.targets
+            .iter_mut()
+            .find(|t| t.target_id == "owned-1")
+            .unwrap()
+            .captcha_oopif = false;
+    }
+    mock.emit_event(json!({
+        "method": "Target.detachedFromTarget",
+        "sessionId": "sess-owned-1",
+        "params": { "sessionId": captcha_sid }
+    }));
+    let detach_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snap_mark = mock.recorded_methods().len();
+        let snap_poll = send_once(
+            &env.home_dir,
+            &session,
+            &IpcRequest::new(DaemonCommand::Snapshot {
+                interactive_only: true,
+                delta: false,
+                max_depth: None,
+            }),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert!(snap_poll.ok);
+        let queried = mock.recorded_methods()[snap_mark..]
+            .iter()
+            .any(|(sid, _, _)| sid.as_deref() == Some(captcha_sid.as_str()));
+        if !queried {
+            break;
+        }
+        assert!(
+            Instant::now() < detach_deadline,
+            "daemon did not detach {captcha_sid} within 2s"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let ok_resume = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::PresetResume),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(ok_resume.ok, "resume failed: {:?}", ok_resume.error);
+
+    // 3. Non-session-gone Page.getFrameTree error must fail closed in pre-write and post-nav checks.
+    mock.state.lock().unwrap().frame_tree_error =
+        Some("mock internal frame tree error".to_string());
+
+    let click_err = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Click {
+            ref_id: submit_ref,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(!click_err.ok, "pre-write handoff check must fail closed");
+    assert_eq!(click_err.error.unwrap().code, ErrorCode::CdpError);
+    assert_eq!(mock.state.lock().unwrap().clicked_count, 0);
+
+    let open_err = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Open {
+            url: "https://prov.example.com/next".to_string(),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(!open_err.ok, "post-nav handoff check must fail closed");
+    assert_eq!(open_err.error.unwrap().code, ErrorCode::CdpError);
+
+    mock.state.lock().unwrap().frame_tree_error = None;
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    handle.await.unwrap().unwrap();
 
     assert_no_forbidden_cdp_calls(&mock);
 }
