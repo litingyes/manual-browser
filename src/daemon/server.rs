@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, watch};
 
-use crate::config::{SessionId, resolve_home_dir};
+use crate::config::{PacePreset, SessionId, resolve_home_dir};
 use crate::daemon::ipc::{
     IpcListener, constant_time_eq, is_already_running_error, now_unix_ms, read_ipc_line,
     remove_ready_marker, remove_startup_error, split_ipc_stream, write_ipc_line,
@@ -143,7 +143,7 @@ pub async fn run_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
                 let conn_activity = Arc::clone(&last_activity_ms);
                 let conn_in_flight = Arc::clone(&in_flight);
                 let conn_session = opts.session.as_str().to_string();
-                let conn_pace = opts.pace;
+                let conn_pace = opts.explicit_pace.unwrap_or(PacePreset::Natural);
 
                 tokio::spawn(async move {
                     let (mut reader, mut writer) = split_ipc_stream(stream);
@@ -160,6 +160,12 @@ pub async fn run_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
                                     pace: conn_pace,
                                     attention_state: "focused".to_string(),
                                     elapsed_ms: 0,
+                                    preset: None,
+                                    preset_binding: None,
+                                    preset_guide_hint: None,
+                                    handoff_required: None,
+                                    exploring: None,
+                                    warnings: Vec::new(),
                                 },
                             );
                             let _ = write_ipc_line(&mut writer, &resp).await;
@@ -182,6 +188,12 @@ pub async fn run_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
                                     pace: conn_pace,
                                     attention_state: "focused".to_string(),
                                     elapsed_ms: 0,
+                                    preset: None,
+                                    preset_binding: None,
+                                    preset_guide_hint: None,
+                                    handoff_required: None,
+                                    exploring: None,
+                                    warnings: Vec::new(),
                                 },
                             );
                             let _ = write_ipc_line(&mut writer, &resp).await;

@@ -15,7 +15,7 @@ use crate::cdp::{
     CdpClient, CdpEvent, FrameSessionTree, TargetInfo, attach_and_init_page,
     drain_and_init_child_sessions, is_method_not_found, is_session_gone_error,
 };
-use crate::config::{ConnectionMode, SessionId, resolve_home_dir};
+use crate::config::{ConnectionMode, PacePreset, SessionId, resolve_home_dir};
 use crate::daemon::ipc::{
     now_unix_ms, read_meta, remove_meta, screenshots_dir, terminate_pid_gracefully, write_meta,
 };
@@ -29,13 +29,20 @@ use crate::launcher::{
     LaunchOptions, launch_isolated_chrome, read_default_chrome_active_port, resolve_cdp_ws_url,
     resolve_profile_dir, verify_active_port_reachable,
 };
+use crate::preset::{
+    ActionCommand, ActionTarget, AutoMatchResult, ExploreEvent, ExploreRecorder,
+    GuardedCommandKind, HandoffState, HandoffTriggerKind, NavPreDecision, PolicyDecision,
+    PresetBinding, PresetSessionState, PresetSource, PresetWarning, explore_journal_path,
+    load_preset_by_name, load_preset_from_dir, match_presets_for_host, redact_url_for_explore,
+};
 use crate::snapshot::tree::{
     FrameTransform, collect_same_origin_frames, extract_quad_rect, parse_content_size,
     parse_layout_metrics, parse_scroll_offset, resolve_frame_transform, translate_and_clip,
 };
 use crate::snapshot::{
-    RefEntry, SnapshotOpts, SnapshotStore, annotate_png, capture_snapshot, count_readable_words,
-    resolve_and_guard_target,
+    PageSignals, RefEntry, SnapshotOpts, SnapshotStore, annotate_png, capture_snapshot,
+    collect_focused_ax_node, collect_page_signals, count_readable_words,
+    extract_handoff_texts_from_ax, resolve_and_guard_target,
 };
 
 const DEFAULT_SCROLL_PX: f64 = 500.0;
@@ -44,7 +51,59 @@ const NAV_SETTLE_TIMEOUT_INSTANT: Duration = Duration::from_millis(250);
 const WAIT_TEXT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CHROME_CLOSE_GRACE: Duration = Duration::from_secs(2);
 const DEFAULT_SCREENSHOT_TIMEOUT_MS: u64 = 30_000;
+const DEFAULT_REQ_TIMEOUT_MS: u64 = 30_000;
 const ANNOTATION_BOX_CONCURRENCY: usize = 16;
+const MAX_NOTABLE_SNAPSHOT_LABELS: usize = 20;
+
+/// Resolves effective human pacing precedence: `--pace` > `--explore` (`careful`) > `preset.default_pace` > `natural`.
+pub(crate) fn resolve_effective_pace(
+    explicit_pace: Option<PacePreset>,
+    exploring: bool,
+    preset_default_pace: Option<PacePreset>,
+) -> PacePreset {
+    explicit_pace
+        .or(if exploring {
+            Some(PacePreset::Careful)
+        } else {
+            None
+        })
+        .or(preset_default_pace)
+        .unwrap_or(PacePreset::Natural)
+}
+
+/// Exhaustively classifies every [`DaemonCommand`] for manual-handoff gating.
+pub(crate) fn guarded_command_kind(cmd: &DaemonCommand) -> GuardedCommandKind {
+    match cmd {
+        DaemonCommand::Status
+        | DaemonCommand::Get { .. }
+        | DaemonCommand::Snapshot { .. }
+        | DaemonCommand::Screenshot { .. }
+        | DaemonCommand::TabList
+        | DaemonCommand::PresetStatus
+        | DaemonCommand::ExploreStatus => GuardedCommandKind::Inspection,
+        DaemonCommand::Close { .. } | DaemonCommand::Shutdown { .. } => {
+            GuardedCommandKind::Cleanup
+        }
+        DaemonCommand::PresetResume => GuardedCommandKind::Resume,
+        DaemonCommand::TabUse { .. }
+        | DaemonCommand::TabClose { .. }
+        | DaemonCommand::TabNew { .. }
+        | DaemonCommand::ExploreStart { .. }
+        | DaemonCommand::ExploreStop => GuardedCommandKind::TabSwitchOrMutate,
+        DaemonCommand::Wait { .. } => GuardedCommandKind::Wait,
+        DaemonCommand::Open { .. }
+        | DaemonCommand::Back
+        | DaemonCommand::Forward
+        | DaemonCommand::Reload { .. } => GuardedCommandKind::Navigation,
+        DaemonCommand::Click { .. }
+        | DaemonCommand::DblClick { .. }
+        | DaemonCommand::Hover { .. }
+        | DaemonCommand::Fill { .. }
+        | DaemonCommand::Type { .. }
+        | DaemonCommand::Press { .. }
+        | DaemonCommand::Scroll { .. } => GuardedCommandKind::Write,
+    }
+}
 
 /// Signals the IPC server loop to exit after flushing the response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +127,15 @@ pub struct SessionRuntime {
     frame_tree: FrameSessionTree,
     snapshot_store: SnapshotStore,
     human: HumanEngine,
+    explicit_pace: Option<PacePreset>,
+    project_presets_dir: Option<PathBuf>,
+    preset_state: Option<PresetSessionState>,
+    exploring: bool,
+    explore_recorder: Option<ExploreRecorder>,
+    last_explore_write_ms: Option<u64>,
+    guide_hint_pending: bool,
+    preset_newly_attached: bool,
+    request_warnings: Vec<PresetWarning>,
 }
 
 impl SessionRuntime {
@@ -79,6 +147,16 @@ impl SessionRuntime {
 
     /// Same as [`SessionRuntime::start`] with an explicit state home directory.
     pub async fn start_in_home(home: PathBuf, opts: &DaemonStartOpts) -> Result<Self, AppError> {
+        // Fail fast on explicit --preset before launching or attaching Chrome.
+        let explicit_preset_handle = match opts.preset.as_deref() {
+            Some(name) => Some(load_preset_by_name(
+                name,
+                opts.project_presets_dir.as_deref(),
+                &home,
+            )?),
+            None => None,
+        };
+
         let connect_timeout = Duration::from_millis(opts.connect_timeout_ms.max(1));
         let existing_meta = read_meta(&home, &opts.session);
 
@@ -106,37 +184,173 @@ impl SessionRuntime {
                     })
             });
 
-            let (target_id, owned_targets, last_url, initial_pace, initial_seed) =
-                if let Some(meta) = retained {
-                    let tid = meta.target_id.clone().unwrap();
-                    let live_owned: Vec<String> = meta
-                        .owned_targets
-                        .iter()
-                        .filter(|id| live_targets.iter().any(|t| &t.target_id == *id))
-                        .cloned()
-                        .collect();
-                    let seed = opts.seed.unwrap_or(meta.seed);
-                    (tid, live_owned, meta.last_url.clone(), meta.pace, seed)
+            let (
+                target_id,
+                owned_targets,
+                last_url,
+                explicit_pace,
+                preset_state,
+                exploring,
+                explore_recorder,
+                guide_hint_pending,
+                initial_pace,
+                initial_seed,
+            ) = if let Some(meta) = retained {
+                let tid = meta.target_id.clone().unwrap();
+                let live_owned: Vec<String> = meta
+                    .owned_targets
+                    .iter()
+                    .filter(|id| live_targets.iter().any(|t| &t.target_id == *id))
+                    .cloned()
+                    .collect();
+                let seed = opts.seed.unwrap_or(meta.seed);
+                let explicit_pace = opts.explicit_pace.or(meta.explicit_pace);
+                let exploring = opts.exploring || meta.exploring;
+                let mut guide_hint_pending = false;
+
+                let preset_state = if let Some(ref preset_path) = meta.preset_path {
+                    let source = infer_preset_source(&home, preset_path);
+                    let handle = load_preset_from_dir(preset_path, source)?;
+                    if let Some(ref requested) = opts.preset {
+                        if requested != handle.name() {
+                            return Err(session_preset_mismatch_error(
+                                &opts.session,
+                                handle.name(),
+                                requested,
+                            ));
+                        }
+                    }
+                    let mut binding = meta.preset_binding.unwrap_or(PresetBinding::Explicit);
+                    if opts.preset.as_deref() == Some(handle.name()) {
+                        binding = PresetBinding::Explicit;
+                    }
+                    Some(PresetSessionState::new(
+                        handle,
+                        binding,
+                        &home,
+                        &opts.connection_mode,
+                        meta.handoff_pending.clone(),
+                    ))
+                } else if let Some(handle) = explicit_preset_handle {
+                    let mut state = PresetSessionState::new(
+                        handle,
+                        PresetBinding::Explicit,
+                        &home,
+                        &opts.connection_mode,
+                        None,
+                    );
+                    if let Some(ref u) = meta.last_url {
+                        if !u.is_empty() && !u.eq_ignore_ascii_case("about:blank") {
+                            match state.evaluate_nav_pre(u) {
+                                NavPreDecision::Allow => {}
+                                NavPreDecision::Blocked(err) => return Err(err),
+                                NavPreDecision::NavigateThenHandoff { reason_pattern } => {
+                                    state.set_handoff(HandoffState {
+                                        trigger_kind: HandoffTriggerKind::Url,
+                                        rule_id: None,
+                                        matched_pattern: Some(reason_pattern),
+                                        target_id: Some(tid.clone()),
+                                        url: u.clone(),
+                                        target_name: None,
+                                        detected_at_ms: now_unix_ms(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    guide_hint_pending = state.handle().has_guide();
+                    Some(state)
                 } else {
-                    let tid = if !is_owned_chrome {
-                        // External attach MUST open a dedicated window (`newWindow: true`).
-                        cdp.create_target("about:blank", true).await?
-                    } else if let Some(initial_page) =
-                        live_targets.iter().find(|t| t.target_type == "page")
-                    {
-                        initial_page.target_id.clone()
-                    } else {
-                        cdp.create_target("about:blank", false).await?
-                    };
-                    let seed = opts.seed.unwrap_or_else(|| rand::rng().random());
-                    (
-                        tid.clone(),
-                        vec![tid],
-                        Some("about:blank".to_string()),
-                        opts.pace,
-                        seed,
+                    None
+                };
+
+                let explore_recorder = if exploring {
+                    let truncate = opts.exploring && !meta.exploring;
+                    Some(ExploreRecorder::new(&home, &opts.session, truncate)?)
+                } else {
+                    None
+                };
+
+                let initial_pace = if explicit_pace.is_none()
+                    && !exploring
+                    && preset_state.is_none()
+                {
+                    meta.pace
+                } else {
+                    resolve_effective_pace(
+                        explicit_pace,
+                        exploring,
+                        preset_state
+                            .as_ref()
+                            .and_then(|s| s.handle().compiled().default_pace),
                     )
                 };
+
+                (
+                    tid,
+                    live_owned,
+                    meta.last_url.clone(),
+                    explicit_pace,
+                    preset_state,
+                    exploring,
+                    explore_recorder,
+                    guide_hint_pending,
+                    initial_pace,
+                    seed,
+                )
+            } else {
+                let tid = if !is_owned_chrome {
+                    // External attach MUST open a dedicated window (`newWindow: true`).
+                    cdp.create_target("about:blank", true).await?
+                } else if let Some(initial_page) =
+                    live_targets.iter().find(|t| t.target_type == "page")
+                {
+                    initial_page.target_id.clone()
+                } else {
+                    cdp.create_target("about:blank", false).await?
+                };
+                let seed = opts.seed.unwrap_or_else(|| rand::rng().random());
+                let explicit_pace = opts.explicit_pace;
+                let exploring = opts.exploring;
+                let explore_recorder = if exploring {
+                    Some(ExploreRecorder::new(&home, &opts.session, true)?)
+                } else {
+                    None
+                };
+                let (preset_state, guide_hint_pending) = match explicit_preset_handle {
+                    Some(handle) => {
+                        let has_guide = handle.has_guide();
+                        let state = PresetSessionState::new(
+                            handle,
+                            PresetBinding::Explicit,
+                            &home,
+                            &opts.connection_mode,
+                            None,
+                        );
+                        (Some(state), has_guide)
+                    }
+                    None => (None, false),
+                };
+                let initial_pace = resolve_effective_pace(
+                    explicit_pace,
+                    exploring,
+                    preset_state
+                        .as_ref()
+                        .and_then(|s| s.handle().compiled().default_pace),
+                );
+                (
+                    tid.clone(),
+                    vec![tid],
+                    Some("about:blank".to_string()),
+                    explicit_pace,
+                    preset_state,
+                    exploring,
+                    explore_recorder,
+                    guide_hint_pending,
+                    initial_pace,
+                    seed,
+                )
+            };
 
             let frame_tree = attach_and_init_page(&cdp, &target_id).await?;
             Ok::<_, AppError>((
@@ -145,27 +359,44 @@ impl SessionRuntime {
                 frame_tree,
                 owned_targets,
                 last_url,
+                explicit_pace,
+                preset_state,
+                exploring,
+                explore_recorder,
+                guide_hint_pending,
                 initial_pace,
                 initial_seed,
             ))
         }
         .await;
 
-        let (cdp, event_rx, frame_tree, owned_targets, last_url, initial_pace, initial_seed) =
-            match connect_result {
-                Ok(ok) => ok,
-                Err(err) => {
-                    if is_owned_chrome {
-                        if let Some(pid) = owned_chrome_pid {
-                            terminate_pid_gracefully(pid, Duration::from_millis(200)).await;
-                        }
-                        if let Some(ref dir) = isolated_dir {
-                            let _ = std::fs::remove_dir_all(dir);
-                        }
+        let (
+            cdp,
+            event_rx,
+            frame_tree,
+            owned_targets,
+            last_url,
+            explicit_pace,
+            preset_state,
+            exploring,
+            explore_recorder,
+            guide_hint_pending,
+            initial_pace,
+            initial_seed,
+        ) = match connect_result {
+            Ok(ok) => ok,
+            Err(err) => {
+                if is_owned_chrome {
+                    if let Some(pid) = owned_chrome_pid {
+                        terminate_pid_gracefully(pid, Duration::from_millis(200)).await;
                     }
-                    return Err(err);
+                    if let Some(ref dir) = isolated_dir {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
                 }
-            };
+                return Err(err);
+            }
+        };
 
         let runtime = Self {
             home,
@@ -182,6 +413,15 @@ impl SessionRuntime {
             frame_tree,
             snapshot_store: SnapshotStore::new(),
             human: HumanEngine::new(initial_pace, initial_seed),
+            explicit_pace,
+            project_presets_dir: opts.project_presets_dir.clone(),
+            preset_state,
+            exploring,
+            explore_recorder,
+            last_explore_write_ms: None,
+            guide_hint_pending,
+            preset_newly_attached: false,
+            request_warnings: Vec::new(),
         };
         runtime.persist_meta()?;
         Ok(runtime)
@@ -194,8 +434,13 @@ impl SessionRuntime {
     ) -> (IpcResponse, Option<ShutdownAction>) {
         let start = Instant::now();
         let req_id = req.id.clone();
+        self.request_warnings.clear();
+        self.preset_newly_attached = false;
 
-        if !matches!(req.command, DaemonCommand::Shutdown { .. }) {
+        let is_shutdown = matches!(req.command, DaemonCommand::Shutdown { .. });
+        let is_close = matches!(req.command, DaemonCommand::Close { .. });
+
+        if !is_shutdown {
             if let Err(err) = self.validate_session_config(&req) {
                 return (
                     IpcResponse::err(req_id, err, self.response_meta(start)),
@@ -222,16 +467,60 @@ impl SessionRuntime {
                     None,
                 );
             }
-            if let Some(pace) = req.pace {
-                self.human.set_pace(pace);
-                let _ = self.persist_meta();
+            if !is_close {
+                if let Some(ref preset_name) = req.preset {
+                    if let Err(err) = self
+                        .apply_request_preset(preset_name, req.project_presets_dir.as_deref())
+                        .await
+                    {
+                        return (
+                            IpcResponse::err(req_id, err, self.response_meta(start)),
+                            None,
+                        );
+                    }
+                } else if let Some(ref project_dir) = req.project_presets_dir {
+                    self.project_presets_dir = Some(project_dir.clone());
+                }
+
+                if self.guide_hint_pending {
+                    self.guide_hint_pending = false;
+                    self.preset_newly_attached = true;
+                }
+
+                if let Some(pace) = req.pace {
+                    self.explicit_pace = Some(pace);
+                    self.sync_effective_pace();
+                    let _ = self.persist_meta();
+                }
+
+                if req.explore && !self.exploring {
+                    if let Err(err) = self.enable_explore(false) {
+                        return (
+                            IpcResponse::err(req_id, err, self.response_meta(start)),
+                            None,
+                        );
+                    }
+                }
+
+                if let Some(ref mut state) = self.preset_state {
+                    match state.reload_if_changed() {
+                        Ok(true) => {
+                            self.sync_effective_pace();
+                            let _ = self.persist_meta();
+                        }
+                        Ok(false) => {}
+                        Err(err) => {
+                            return (
+                                IpcResponse::err(req_id, err, self.response_meta(start)),
+                                None,
+                            );
+                        }
+                    }
+                }
             }
         }
 
-        let skip_sync = matches!(
-            req.command,
-            DaemonCommand::Close { .. } | DaemonCommand::Shutdown { .. }
-        );
+        let skip_sync = is_close || is_shutdown;
         let allow_sync_failure = matches!(
             req.command,
             DaemonCommand::TabList
@@ -239,6 +528,9 @@ impl SessionRuntime {
                 | DaemonCommand::TabUse { .. }
                 | DaemonCommand::TabClose { .. }
                 | DaemonCommand::Status
+                | DaemonCommand::PresetStatus
+                | DaemonCommand::PresetResume
+                | DaemonCommand::ExploreStatus
         );
         if !skip_sync {
             if let Err(err) = self.sync_events().await {
@@ -252,12 +544,24 @@ impl SessionRuntime {
             }
         }
 
-        let req_timeout_ms = req.timeout_ms;
+        if !PresetSessionState::is_allowed_during_handoff(guarded_command_kind(&req.command)) {
+            if let Some(err) = self.preset_state.as_ref().and_then(|s| s.handoff_error()) {
+                return (
+                    IpcResponse::err(req_id, err, self.response_meta(start)),
+                    None,
+                );
+            }
+        }
+
+        let req_timeout_ms = req.timeout_ms.unwrap_or(DEFAULT_REQ_TIMEOUT_MS);
+        let req_screenshot_timeout_ms = req.timeout_ms;
         let (result, shutdown) = match req.command {
-            DaemonCommand::Open { url } => (self.cmd_open(&url).await, None),
-            DaemonCommand::Back => (self.cmd_history_step(-1).await, None),
-            DaemonCommand::Forward => (self.cmd_history_step(1).await, None),
-            DaemonCommand::Reload { ignore_cache } => (self.cmd_reload(ignore_cache).await, None),
+            DaemonCommand::Open { url } => (self.cmd_open(&url, req_timeout_ms).await, None),
+            DaemonCommand::Back => (self.cmd_history_step(-1, req_timeout_ms).await, None),
+            DaemonCommand::Forward => (self.cmd_history_step(1, req_timeout_ms).await, None),
+            DaemonCommand::Reload { ignore_cache } => {
+                (self.cmd_reload(ignore_cache, req_timeout_ms).await, None)
+            }
             DaemonCommand::Snapshot {
                 interactive_only,
                 delta,
@@ -275,27 +579,46 @@ impl SessionRuntime {
                 full_page,
                 annotate,
             } => (
-                self.cmd_screenshot(path, full_page, annotate, req_timeout_ms)
+                self.cmd_screenshot(path, full_page, annotate, req_screenshot_timeout_ms)
                     .await,
                 None,
             ),
-            DaemonCommand::Click { ref_id } => (self.cmd_click(&ref_id).await, None),
-            DaemonCommand::DblClick { ref_id } => (self.cmd_dblclick(&ref_id).await, None),
-            DaemonCommand::Hover { ref_id } => (self.cmd_hover(&ref_id).await, None),
-            DaemonCommand::Fill { ref_id, text } => (self.cmd_fill(&ref_id, &text).await, None),
-            DaemonCommand::Type { ref_id, text } => (self.cmd_type(&ref_id, &text).await, None),
-            DaemonCommand::Press { key } => (self.cmd_press(&key).await, None),
-            DaemonCommand::Scroll { direction, px } => (self.cmd_scroll(direction, px).await, None),
+            DaemonCommand::Click { ref_id } => {
+                (self.cmd_click(&ref_id, req_timeout_ms).await, None)
+            }
+            DaemonCommand::DblClick { ref_id } => {
+                (self.cmd_dblclick(&ref_id, req_timeout_ms).await, None)
+            }
+            DaemonCommand::Hover { ref_id } => {
+                (self.cmd_hover(&ref_id, req_timeout_ms).await, None)
+            }
+            DaemonCommand::Fill { ref_id, text } => {
+                (self.cmd_fill(&ref_id, &text, req_timeout_ms).await, None)
+            }
+            DaemonCommand::Type { ref_id, text } => {
+                (self.cmd_type(&ref_id, &text, req_timeout_ms).await, None)
+            }
+            DaemonCommand::Press { key } => (self.cmd_press(&key, req_timeout_ms).await, None),
+            DaemonCommand::Scroll { direction, px } => {
+                (self.cmd_scroll(direction, px, req_timeout_ms).await, None)
+            }
             DaemonCommand::Wait {
                 ms,
                 text,
                 timeout_ms,
             } => (self.cmd_wait(ms, text.as_deref(), timeout_ms).await, None),
             DaemonCommand::TabList => (self.cmd_tab_list().await, None),
-            DaemonCommand::TabNew { url } => (self.cmd_tab_new(url.as_deref()).await, None),
+            DaemonCommand::TabNew { url } => {
+                (self.cmd_tab_new(url.as_deref(), req_timeout_ms).await, None)
+            }
             DaemonCommand::TabUse { target } => (self.cmd_tab_use(&target).await, None),
             DaemonCommand::TabClose { target_id } => (self.cmd_tab_close(target_id).await, None),
             DaemonCommand::Status => (Ok(self.cmd_status()), None),
+            DaemonCommand::PresetResume => (self.cmd_preset_resume().await, None),
+            DaemonCommand::PresetStatus => (Ok(self.cmd_preset_status()), None),
+            DaemonCommand::ExploreStart { fresh } => (self.cmd_explore_start(fresh), None),
+            DaemonCommand::ExploreStop => (self.cmd_explore_stop(), None),
+            DaemonCommand::ExploreStatus => (Ok(self.cmd_explore_status()), None),
             DaemonCommand::Close { keep_tab } => {
                 self.cleanup_on_close(keep_tab).await;
                 (
@@ -520,6 +843,478 @@ impl SessionRuntime {
             .with_hint("Re-run `manual-browser snapshot` to refresh refs.")
     }
 
+    fn sync_effective_pace(&mut self) {
+        let preset_default = self
+            .preset_state
+            .as_ref()
+            .and_then(|s| s.handle().compiled().default_pace);
+        let effective = resolve_effective_pace(self.explicit_pace, self.exploring, preset_default);
+        self.human.set_pace(effective);
+    }
+
+    async fn apply_request_preset(
+        &mut self,
+        requested_name: &str,
+        req_project_dir: Option<&Path>,
+    ) -> Result<(), AppError> {
+        if let Some(ref mut state) = self.preset_state {
+            if state.name() == requested_name {
+                if state.binding() == PresetBinding::Auto {
+                    state.upgrade_to_explicit();
+                    let _ = self.persist_meta();
+                }
+                return Ok(());
+            }
+            return Err(session_preset_mismatch_error(
+                &self.session,
+                state.name(),
+                requested_name,
+            ));
+        }
+
+        let lookup_dir = req_project_dir.or(self.project_presets_dir.as_deref());
+        let handle = load_preset_by_name(requested_name, lookup_dir, &self.home)?;
+        let mut candidate = PresetSessionState::new(
+            handle,
+            PresetBinding::Explicit,
+            &self.home,
+            &self.connection_mode,
+            None,
+        );
+
+        let current_url = if !self.frame_tree.is_target_gone() {
+            self.read_url_and_title()
+                .await
+                .ok()
+                .map(|(u, _)| u)
+                .or_else(|| self.last_url.clone())
+        } else {
+            self.last_url.clone()
+        };
+
+        let mut latched_handoff: Option<(String, HandoffState)> = None;
+        if let Some(ref cur_url) = current_url {
+            if !cur_url.is_empty() && !cur_url.eq_ignore_ascii_case("about:blank") {
+                match candidate.evaluate_nav_pre(cur_url) {
+                    NavPreDecision::Allow => {}
+                    NavPreDecision::Blocked(err) => return Err(err),
+                    NavPreDecision::NavigateThenHandoff { reason_pattern } => {
+                        let target_id = if self.frame_tree.is_target_gone() {
+                            None
+                        } else {
+                            Some(self.frame_tree.target_id().to_string())
+                        };
+                        let state = HandoffState {
+                            trigger_kind: HandoffTriggerKind::Url,
+                            rule_id: None,
+                            matched_pattern: Some(reason_pattern),
+                            target_id,
+                            url: cur_url.clone(),
+                            target_name: None,
+                            detected_at_ms: now_unix_ms(),
+                        };
+                        candidate.set_handoff(state.clone());
+                        latched_handoff = Some((cur_url.clone(), state));
+                    }
+                }
+            }
+        }
+
+        if candidate.handle().has_guide() {
+            self.preset_newly_attached = true;
+        }
+        if let Some(dir) = req_project_dir {
+            self.project_presets_dir = Some(dir.to_path_buf());
+        }
+        self.preset_state = Some(candidate);
+        self.sync_effective_pace();
+        self.persist_meta()?;
+        if let Some((url, state)) = latched_handoff {
+            self.record_explore_signal(&url, &state);
+        }
+        Ok(())
+    }
+
+    fn enable_explore(&mut self, fresh: bool) -> Result<(), AppError> {
+        if fresh || self.explore_recorder.is_none() {
+            let recorder = ExploreRecorder::new(&self.home, &self.session, fresh)?;
+            self.explore_recorder = Some(recorder);
+        }
+        if fresh {
+            self.last_explore_write_ms = None;
+        }
+        self.exploring = true;
+        self.sync_effective_pace();
+        self.persist_meta()?;
+        Ok(())
+    }
+
+    fn maybe_auto_attach_for_url(&mut self, url: &str) -> Result<(), AppError> {
+        if self.preset_state.is_some() {
+            return Ok(());
+        }
+        let Ok(parsed) = url::Url::parse(url.trim()) else {
+            return Ok(());
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Ok(());
+        }
+        let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+            return Ok(());
+        };
+
+        match match_presets_for_host(host, self.project_presets_dir.as_deref(), &self.home) {
+            AutoMatchResult::None { warnings } => {
+                self.request_warnings.extend(warnings);
+                Ok(())
+            }
+            AutoMatchResult::Ambiguous {
+                candidates,
+                warnings,
+            } => {
+                self.request_warnings.extend(warnings);
+                Err(AppError::new(
+                    ErrorCode::PresetAmbiguous,
+                    format!(
+                        "multiple site presets match host {host:?}: {}",
+                        candidates.join(", ")
+                    ),
+                )
+                .with_hint(
+                    "Pass `--preset <name>` explicitly to choose which preset binds this session.",
+                )
+                .with_details(json!({
+                    "host": host,
+                    "candidates": candidates,
+                })))
+            }
+            AutoMatchResult::Matched { handle, warnings } => {
+                self.request_warnings.extend(warnings);
+                if handle.has_guide() {
+                    self.preset_newly_attached = true;
+                }
+                self.preset_state = Some(PresetSessionState::new(
+                    handle,
+                    PresetBinding::Auto,
+                    &self.home,
+                    &self.connection_mode,
+                    None,
+                ));
+                self.sync_effective_pace();
+                let _ = self.persist_meta();
+                Ok(())
+            }
+        }
+    }
+
+    async fn check_budget_no_sleep(
+        &mut self,
+        req_timeout_ms: u64,
+    ) -> Result<(), AppError> {
+        let Some(ref state) = self.preset_state else {
+            return Ok(());
+        };
+        let now_ms = now_unix_ms();
+        match state.evaluate_write_pre(now_ms, req_timeout_ms, None)? {
+            PolicyDecision::Allow { .. } | PolicyDecision::SleepThenAllow { .. } => Ok(()),
+            PolicyDecision::Blocked(err) | PolicyDecision::RateLimited(err) => Err(err),
+            PolicyDecision::Handoff { state, error } => {
+                let url = state.url.clone();
+                if let Some(ref mut ps) = self.preset_state {
+                    ps.set_handoff(state.clone());
+                }
+                let _ = self.persist_meta();
+                self.record_explore_signal(&url, &state);
+                Err(error)
+            }
+        }
+    }
+
+    async fn enforce_write_pre(
+        &mut self,
+        req_timeout_ms: u64,
+        target: Option<&ActionTarget<'_>>,
+    ) -> Result<Option<Vec<String>>, AppError> {
+        let decision = {
+            let Some(ref state) = self.preset_state else {
+                return Ok(None);
+            };
+            state.evaluate_write_pre(now_unix_ms(), req_timeout_ms, target)?
+        };
+
+        match decision {
+            PolicyDecision::Allow {
+                matched_cooldown_rule_ids,
+            } => Ok(Some(matched_cooldown_rule_ids)),
+            PolicyDecision::SleepThenAllow {
+                wait,
+                matched_cooldown_rule_ids,
+            } => {
+                tokio::time::sleep(wait).await;
+                Ok(Some(matched_cooldown_rule_ids))
+            }
+            PolicyDecision::Blocked(err) | PolicyDecision::RateLimited(err) => Err(err),
+            PolicyDecision::Handoff { state, error } => {
+                let url = state.url.clone();
+                if let Some(ref mut ps) = self.preset_state {
+                    ps.set_handoff(state.clone());
+                }
+                let _ = self.persist_meta();
+                self.record_explore_signal(&url, &state);
+                Err(error)
+            }
+        }
+    }
+
+    fn commit_budget(&mut self, matched_cooldown_rule_ids: Option<&[String]>) -> Result<(), AppError> {
+        let Some(rule_ids) = matched_cooldown_rule_ids else {
+            return Ok(());
+        };
+        if let Some(ref mut state) = self.preset_state {
+            state.commit_write(now_unix_ms(), rule_ids)?;
+        }
+        Ok(())
+    }
+
+    fn evaluate_signals_split(
+        &mut self,
+        main_url: &str,
+        all_urls: &[String],
+        ax_texts: &[String],
+    ) -> Option<(HandoffState, AppError)> {
+        let target_id = if self.frame_tree.is_target_gone() {
+            None
+        } else {
+            Some(self.frame_tree.target_id().to_string())
+        };
+        let now_ms = now_unix_ms();
+        let was_pending = self
+            .preset_state
+            .as_ref()
+            .is_some_and(|s| s.handoff_pending().is_some());
+
+        let hit = {
+            let state = self.preset_state.as_mut()?;
+            // Check main URL strictly against allow_domains; check subframes/AX texts without
+            // failing benign third-party iframes against allow_domains.
+            let main_hit = state.evaluate_page_signals(
+                &[main_url.to_string()],
+                &[],
+                target_id.as_deref(),
+                main_url,
+                now_ms,
+                true,
+            );
+            main_hit.or_else(|| {
+                state.evaluate_page_signals(
+                    all_urls,
+                    ax_texts,
+                    target_id.as_deref(),
+                    main_url,
+                    now_ms,
+                    false,
+                )
+            })
+        };
+
+        if let Some((ref handoff_state, _)) = hit {
+            let _ = self.persist_meta();
+            if !was_pending {
+                self.record_explore_signal(main_url, handoff_state);
+            }
+        }
+        hit
+    }
+
+    async fn check_post_nav_handoff(&mut self, main_url: &str) -> Result<Option<AppError>, AppError> {
+        if self.preset_state.is_none() {
+            return Ok(None);
+        }
+        let signals = match collect_page_signals(&self.cdp, &self.frame_tree).await {
+            Ok(s) => s,
+            Err(err) if is_session_gone_error(&err) => return Err(self.map_main_session_err(err)),
+            Err(_) => PageSignals {
+                urls: vec![main_url.to_string()],
+                ax_texts: Vec::new(),
+            },
+        };
+        Ok(self
+            .evaluate_signals_split(main_url, &signals.urls, &signals.ax_texts)
+            .map(|(_, err)| err))
+    }
+
+    async fn check_pre_write_handoff(&mut self, main_url: &str) -> Result<(), AppError> {
+        let needs_ax_texts = match self.preset_state.as_ref() {
+            Some(state) => {
+                let compiled = state.handle().compiled();
+                !compiled.handoff_text_patterns.is_empty() || !compiled.handoff_text_regex.is_empty()
+            }
+            None => return Ok(()),
+        };
+
+        let signals = if needs_ax_texts {
+            match collect_page_signals(&self.cdp, &self.frame_tree).await {
+                Ok(s) => s,
+                Err(err) if is_session_gone_error(&err) => {
+                    return Err(self.map_main_session_err(err));
+                }
+                Err(_) => PageSignals {
+                    urls: vec![main_url.to_string()],
+                    ax_texts: Vec::new(),
+                },
+            }
+        } else {
+            let mut urls = vec![main_url.to_string()];
+            if let Ok(frame_tree_val) = self
+                .cdp
+                .page_get_frame_tree(self.frame_tree.page_session_id())
+                .await
+            {
+                collect_frame_tree_urls(&frame_tree_val, &mut urls);
+            }
+            for child in self.frame_tree.child_sessions() {
+                if !child.url.is_empty() && !urls.contains(&child.url) {
+                    urls.push(child.url);
+                }
+            }
+            PageSignals {
+                urls,
+                ax_texts: Vec::new(),
+            }
+        };
+
+        if let Some((_, err)) =
+            self.evaluate_signals_split(main_url, &signals.urls, &signals.ax_texts)
+        {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn read_live_url_for_guard(&mut self) -> Result<String, AppError> {
+        let (url, _) = match self.read_url_and_title().await {
+            Ok(pair) => pair,
+            Err(err) => return Err(self.map_main_session_err(err)),
+        };
+        if !url.is_empty() && self.last_url.as_deref() != Some(url.as_str()) {
+            self.last_url = Some(url.clone());
+            let _ = self.persist_meta();
+        }
+        Ok(url)
+    }
+
+    fn next_explore_interval_ms(&mut self, now_ms: u64) -> Option<u64> {
+        let prev = self.last_explore_write_ms;
+        self.last_explore_write_ms = Some(now_ms);
+        prev.map(|p| now_ms.saturating_sub(p))
+    }
+
+    fn record_explore_nav(&mut self, command: &str, url: &str, title: &str) {
+        if self.explore_recorder.is_none() {
+            return;
+        }
+        let Some((host, path_pattern)) = redact_url_for_explore(url) else {
+            return;
+        };
+        let now_ms = now_unix_ms();
+        let interval_ms = self.next_explore_interval_ms(now_ms);
+        if let Some(ref mut recorder) = self.explore_recorder {
+            let _ = recorder.record(ExploreEvent::Nav {
+                ts_ms: now_ms,
+                command: command.to_string(),
+                host,
+                path_pattern,
+                title: (!title.is_empty()).then(|| title.to_string()),
+                interval_ms,
+            });
+        }
+    }
+
+    fn record_explore_interaction(
+        &mut self,
+        command: &str,
+        url: &str,
+        role: Option<&str>,
+        name: Option<&str>,
+        input_type: Option<&str>,
+        key: Option<&str>,
+    ) {
+        if self.explore_recorder.is_none() {
+            return;
+        }
+        let Some((host, path_pattern)) = redact_url_for_explore(url) else {
+            return;
+        };
+        let now_ms = now_unix_ms();
+        let interval_ms = self.next_explore_interval_ms(now_ms);
+        if let Some(ref mut recorder) = self.explore_recorder {
+            let _ = recorder.record(ExploreEvent::Interaction {
+                ts_ms: now_ms,
+                command: command.to_string(),
+                host,
+                path_pattern,
+                role: role.map(str::to_string),
+                name: name.map(str::to_string),
+                input_type: input_type.map(str::to_string),
+                key: key.map(str::to_string),
+                interval_ms,
+            });
+        }
+    }
+
+    fn record_explore_snapshot(&mut self, url: &str, title: &str, ref_count: usize) {
+        if self.explore_recorder.is_none() {
+            return;
+        }
+        let Some((host, path_pattern)) = redact_url_for_explore(url) else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        let mut notable_labels = Vec::new();
+        for entry in self.snapshot_store.entries() {
+            let trimmed = entry.name.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                notable_labels.push(trimmed.to_string());
+                if notable_labels.len() >= MAX_NOTABLE_SNAPSHOT_LABELS {
+                    break;
+                }
+            }
+        }
+        if let Some(ref mut recorder) = self.explore_recorder {
+            let _ = recorder.record(ExploreEvent::SnapshotSummary {
+                ts_ms: now_unix_ms(),
+                host,
+                path_pattern,
+                title: (!title.is_empty()).then(|| title.to_string()),
+                ref_count,
+                notable_labels,
+            });
+        }
+    }
+
+    fn record_explore_signal(&mut self, url: &str, state: &HandoffState) {
+        if self.explore_recorder.is_none() {
+            return;
+        }
+        let Some((host, path_pattern)) = redact_url_for_explore(url) else {
+            return;
+        };
+        let detail = state
+            .rule_id
+            .as_deref()
+            .or(state.matched_pattern.as_deref())
+            .unwrap_or("triggered");
+        let signal = format!("handoff:{}:{detail}", state.trigger_kind.as_str());
+        if let Some(ref mut recorder) = self.explore_recorder {
+            let _ = recorder.record(ExploreEvent::Signal {
+                ts_ms: now_unix_ms(),
+                host,
+                path_pattern,
+                signal,
+            });
+        }
+    }
+
     fn response_meta(&self, start: Instant) -> ResponseMeta {
         ResponseMeta {
             session: self.session.as_str().to_string(),
@@ -531,6 +1326,16 @@ impl SessionRuntime {
             pace: self.human.pace(),
             attention_state: self.human.attention().as_str().to_string(),
             elapsed_ms: start.elapsed().as_millis() as u64,
+            preset: self.preset_state.as_ref().map(|s| s.name().to_string()),
+            preset_binding: self.preset_state.as_ref().map(|s| s.binding()),
+            preset_guide_hint: self.preset_newly_attached.then_some(true),
+            handoff_required: self
+                .preset_state
+                .as_ref()
+                .is_some_and(|s| s.handoff_pending().is_some())
+                .then_some(true),
+            exploring: self.exploring.then_some(true),
+            warnings: self.request_warnings.clone(),
         }
     }
 
@@ -548,9 +1353,21 @@ impl SessionRuntime {
             },
             last_url: self.last_url.clone(),
             pace: self.human.pace(),
+            explicit_pace: self.explicit_pace,
             seed: self.human.seed(),
             owned_chrome_pid: self.owned_chrome_pid,
             isolated_dir: self.isolated_dir.clone(),
+            preset_name: self.preset_state.as_ref().map(|s| s.name().to_string()),
+            preset_path: self
+                .preset_state
+                .as_ref()
+                .map(|s| s.handle().dir().to_path_buf()),
+            preset_binding: self.preset_state.as_ref().map(|s| s.binding()),
+            handoff_pending: self
+                .preset_state
+                .as_ref()
+                .and_then(|s| s.handoff_pending().cloned()),
+            exploring: self.exploring,
         };
         write_meta(&self.home, &self.session, &meta)
     }
@@ -664,9 +1481,28 @@ impl SessionRuntime {
         count_readable_words(&text)
     }
 
-    async fn cmd_open(&mut self, url: &str) -> Result<Value, AppError> {
+    async fn cmd_open(&mut self, url: &str, req_timeout_ms: u64) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         self.drain_queued_events_nonblocking();
+        self.maybe_auto_attach_for_url(url)?;
+
+        let mut nav_handoff_pattern: Option<String> = None;
+        if let Some(ref state) = self.preset_state {
+            match state.evaluate_nav_pre(url) {
+                NavPreDecision::Allow => {}
+                NavPreDecision::NavigateThenHandoff { reason_pattern } => {
+                    nav_handoff_pattern = Some(reason_pattern);
+                }
+                NavPreDecision::Blocked(err) => return Err(err),
+            }
+        }
+
+        let matched_cooldown_rule_ids = if !url.eq_ignore_ascii_case("about:blank") {
+            self.enforce_write_pre(req_timeout_ms, None).await?
+        } else {
+            None
+        };
+
         let main_sid = self.frame_tree.page_session_id().to_string();
         let nav_res = match self.cdp.page_navigate(&main_sid, url).await {
             Ok(v) => v,
@@ -683,6 +1519,8 @@ impl SessionRuntime {
             ));
         }
 
+        self.commit_budget(matched_cooldown_rule_ids.as_deref())?;
+
         let same_doc_hint = nav_res
             .get("loaderId")
             .and_then(Value::as_str)
@@ -698,6 +1536,38 @@ impl SessionRuntime {
         self.last_url = Some(current_url.clone());
         let _ = self.persist_meta();
 
+        if self.preset_state.is_none() {
+            self.maybe_auto_attach_for_url(&current_url)?;
+        }
+        if self.preset_state.is_some() {
+            if let Some(err) = self.check_post_nav_handoff(&current_url).await? {
+                self.record_explore_nav("open", &current_url, &current_title);
+                return Err(err);
+            }
+            if let Some(reason_pattern) = nav_handoff_pattern {
+                let state = HandoffState {
+                    trigger_kind: HandoffTriggerKind::Url,
+                    rule_id: None,
+                    matched_pattern: Some(reason_pattern),
+                    target_id: Some(self.frame_tree.target_id().to_string()),
+                    url: current_url.clone(),
+                    target_name: None,
+                    detected_at_ms: now_unix_ms(),
+                };
+                let err = {
+                    let ps = self.preset_state.as_mut().expect("checked is_some");
+                    ps.set_handoff(state.clone());
+                    ps.handoff_error().expect("just set handoff")
+                };
+                let _ = self.persist_meta();
+                self.record_explore_signal(&current_url, &state);
+                self.record_explore_nav("open", &current_url, &current_title);
+                return Err(err);
+            }
+        }
+
+        self.record_explore_nav("open", &current_url, &current_title);
+
         let words = self.count_page_readable_words().await;
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
         self.human.reading_dwell(&driver, words, 1.0).await?;
@@ -709,7 +1579,11 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_history_step(&mut self, delta: isize) -> Result<Value, AppError> {
+    async fn cmd_history_step(
+        &mut self,
+        delta: isize,
+        req_timeout_ms: u64,
+    ) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let main_sid = self.frame_tree.page_session_id().to_string();
         let hist = match self.cdp.page_get_navigation_history(&main_sid).await {
@@ -742,12 +1616,32 @@ impl SessionRuntime {
                 format!("cannot navigate {dir}: no history entry available"),
             ));
         }
-        let entry_id = entries[target_idx as usize]
+        let target_entry = &entries[target_idx as usize];
+        let entry_id = target_entry
             .get("id")
             .and_then(Value::as_i64)
             .ok_or_else(|| {
                 AppError::new(ErrorCode::CdpError, "history entry missing numeric id")
             })?;
+        let target_url = target_entry
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        self.maybe_auto_attach_for_url(target_url)?;
+        let mut nav_handoff_pattern: Option<String> = None;
+        if let Some(ref state) = self.preset_state {
+            match state.evaluate_nav_pre(target_url) {
+                NavPreDecision::Allow => {}
+                NavPreDecision::NavigateThenHandoff { reason_pattern } => {
+                    nav_handoff_pattern = Some(reason_pattern);
+                }
+                NavPreDecision::Blocked(err) => return Err(err),
+            }
+        }
+
+        let matched_cooldown_rule_ids = self.enforce_write_pre(req_timeout_ms, None).await?;
+
         self.drain_queued_events_nonblocking();
         if let Err(err) = self
             .cdp
@@ -756,6 +1650,8 @@ impl SessionRuntime {
         {
             return Err(self.map_main_session_err(err));
         }
+
+        self.commit_budget(matched_cooldown_rule_ids.as_deref())?;
 
         self.wait_for_navigation_settle(false).await;
         self.sync_events().await?;
@@ -767,6 +1663,39 @@ impl SessionRuntime {
         };
         self.last_url = Some(current_url.clone());
         let _ = self.persist_meta();
+
+        let cmd_name = if delta < 0 { "back" } else { "forward" };
+        if self.preset_state.is_none() {
+            self.maybe_auto_attach_for_url(&current_url)?;
+        }
+        if self.preset_state.is_some() {
+            if let Some(err) = self.check_post_nav_handoff(&current_url).await? {
+                self.record_explore_nav(cmd_name, &current_url, &current_title);
+                return Err(err);
+            }
+            if let Some(reason_pattern) = nav_handoff_pattern {
+                let state = HandoffState {
+                    trigger_kind: HandoffTriggerKind::Url,
+                    rule_id: None,
+                    matched_pattern: Some(reason_pattern),
+                    target_id: Some(self.frame_tree.target_id().to_string()),
+                    url: current_url.clone(),
+                    target_name: None,
+                    detected_at_ms: now_unix_ms(),
+                };
+                let err = {
+                    let ps = self.preset_state.as_mut().expect("checked is_some");
+                    ps.set_handoff(state.clone());
+                    ps.handoff_error().expect("just set handoff")
+                };
+                let _ = self.persist_meta();
+                self.record_explore_signal(&current_url, &state);
+                self.record_explore_nav(cmd_name, &current_url, &current_title);
+                return Err(err);
+            }
+        }
+
+        self.record_explore_nav(cmd_name, &current_url, &current_title);
 
         let words = self.count_page_readable_words().await;
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
@@ -779,13 +1708,20 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_reload(&mut self, ignore_cache: bool) -> Result<Value, AppError> {
+    async fn cmd_reload(
+        &mut self,
+        ignore_cache: bool,
+        req_timeout_ms: u64,
+    ) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
+        let matched_cooldown_rule_ids = self.enforce_write_pre(req_timeout_ms, None).await?;
         let main_sid = self.frame_tree.page_session_id().to_string();
         self.drain_queued_events_nonblocking();
         if let Err(err) = self.cdp.page_reload(&main_sid, ignore_cache).await {
             return Err(self.map_main_session_err(err));
         }
+
+        self.commit_budget(matched_cooldown_rule_ids.as_deref())?;
 
         self.wait_for_navigation_settle(false).await;
         self.sync_events().await?;
@@ -797,6 +1733,18 @@ impl SessionRuntime {
         };
         self.last_url = Some(current_url.clone());
         let _ = self.persist_meta();
+
+        if self.preset_state.is_none() {
+            self.maybe_auto_attach_for_url(&current_url)?;
+        }
+        if self.preset_state.is_some() {
+            if let Some(err) = self.check_post_nav_handoff(&current_url).await? {
+                self.record_explore_nav("reload", &current_url, &current_title);
+                return Err(err);
+            }
+        }
+
+        self.record_explore_nav("reload", &current_url, &current_title);
 
         let words = self.count_page_readable_words().await;
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
@@ -835,6 +1783,16 @@ impl SessionRuntime {
             self.last_url = Some(res.url.clone());
             let _ = self.persist_meta();
         }
+
+        if self.preset_state.is_none() {
+            self.maybe_auto_attach_for_url(&res.url)?;
+        }
+        if self.preset_state.is_some() {
+            // Reuse observed URLs + AX texts collected during snapshot capture (zero extra CDP calls).
+            let _ = self.evaluate_signals_split(&res.url, &res.observed_urls, &res.observed_ax_texts);
+        }
+        self.record_explore_snapshot(&res.url, &res.title, res.ref_count);
+
         serde_json::to_value(res).map_err(|err| {
             AppError::new(
                 ErrorCode::DaemonError,
@@ -1377,8 +2335,64 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_click(&mut self, ref_id: &str) -> Result<Value, AppError> {
+    async fn preflight_ref_write(
+        &mut self,
+        command: ActionCommand,
+        ref_id: &str,
+        req_timeout_ms: u64,
+    ) -> Result<(String, Option<Vec<String>>), AppError> {
         self.ensure_target_alive()?;
+        let current_url = self.read_live_url_for_guard().await?;
+        if self.preset_state.is_none() {
+            self.maybe_auto_attach_for_url(&current_url)?;
+        }
+
+        let Some(ref state) = self.preset_state else {
+            return Ok((current_url, None));
+        };
+        let has_action_rules = !state.handle().compiled().action_rules.is_empty();
+        self.check_pre_write_handoff(&current_url).await?;
+
+        let matched_rules = if has_action_rules {
+            let entry = self.lookup_live_ref(Some(ref_id))?;
+            let ax_raw = self.fetch_live_ax_tree_for_ref(&entry).await?;
+            let Some(live_node) = find_live_ax_node(&ax_raw, entry.key.backend_dom_node_id) else {
+                return Err(Self::stale_ref_error(
+                    &entry.ref_id,
+                    "is no longer present in the accessibility tree",
+                ));
+            };
+            let live_role = live_node
+                .pointer("/role/value")
+                .and_then(Value::as_str)
+                .unwrap_or(&entry.role)
+                .to_string();
+            let live_name = live_node
+                .pointer("/name/value")
+                .and_then(Value::as_str)
+                .unwrap_or(&entry.name)
+                .to_string();
+            let action_target = ActionTarget {
+                command,
+                current_url: &current_url,
+                ref_id: Some(ref_id),
+                role: Some(&live_role),
+                name: Some(&live_name),
+                key: None,
+            };
+            self.enforce_write_pre(req_timeout_ms, Some(&action_target))
+                .await?
+        } else {
+            self.enforce_write_pre(req_timeout_ms, None).await?
+        };
+
+        Ok((current_url, matched_rules))
+    }
+
+    async fn cmd_click(&mut self, ref_id: &str, req_timeout_ms: u64) -> Result<Value, AppError> {
+        let (current_url, matched_rules) = self
+            .preflight_ref_write(ActionCommand::Click, ref_id, req_timeout_ms)
+            .await?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
         let target = match resolve_and_guard_target(
             &self.cdp,
@@ -1393,6 +2407,7 @@ impl SessionRuntime {
             Ok(t) => t,
             Err(err) => return Err(self.map_action_err(err)),
         };
+        self.commit_budget(matched_rules.as_deref())?;
         if let Err(err) = self
             .human
             .click_point(
@@ -1405,6 +2420,14 @@ impl SessionRuntime {
         {
             return Err(self.map_main_session_err(err));
         }
+        self.record_explore_interaction(
+            "click",
+            &current_url,
+            Some(&target.entry.role),
+            Some(&target.entry.name),
+            target.entry.input_type.as_deref(),
+            None,
+        );
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -1412,8 +2435,10 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_dblclick(&mut self, ref_id: &str) -> Result<Value, AppError> {
-        self.ensure_target_alive()?;
+    async fn cmd_dblclick(&mut self, ref_id: &str, req_timeout_ms: u64) -> Result<Value, AppError> {
+        let (current_url, matched_rules) = self
+            .preflight_ref_write(ActionCommand::Dblclick, ref_id, req_timeout_ms)
+            .await?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
         let target = match resolve_and_guard_target(
             &self.cdp,
@@ -1428,6 +2453,7 @@ impl SessionRuntime {
             Ok(t) => t,
             Err(err) => return Err(self.map_action_err(err)),
         };
+        self.commit_budget(matched_rules.as_deref())?;
         if let Err(err) = self
             .human
             .dblclick_point(&driver, target.target_point, target.box_rect)
@@ -1435,6 +2461,14 @@ impl SessionRuntime {
         {
             return Err(self.map_main_session_err(err));
         }
+        self.record_explore_interaction(
+            "dblclick",
+            &current_url,
+            Some(&target.entry.role),
+            Some(&target.entry.name),
+            target.entry.input_type.as_deref(),
+            None,
+        );
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -1442,8 +2476,10 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_hover(&mut self, ref_id: &str) -> Result<Value, AppError> {
-        self.ensure_target_alive()?;
+    async fn cmd_hover(&mut self, ref_id: &str, req_timeout_ms: u64) -> Result<Value, AppError> {
+        let (current_url, matched_rules) = self
+            .preflight_ref_write(ActionCommand::Hover, ref_id, req_timeout_ms)
+            .await?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
         let target = match resolve_and_guard_target(
             &self.cdp,
@@ -1458,6 +2494,7 @@ impl SessionRuntime {
             Ok(t) => t,
             Err(err) => return Err(self.map_action_err(err)),
         };
+        self.commit_budget(matched_rules.as_deref())?;
         if let Err(err) = self
             .human
             .hover_point(&driver, target.target_point, target.box_rect)
@@ -1465,6 +2502,14 @@ impl SessionRuntime {
         {
             return Err(self.map_main_session_err(err));
         }
+        self.record_explore_interaction(
+            "hover",
+            &current_url,
+            Some(&target.entry.role),
+            Some(&target.entry.name),
+            target.entry.input_type.as_deref(),
+            None,
+        );
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -1472,8 +2517,15 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_fill(&mut self, ref_id: &str, text: &str) -> Result<Value, AppError> {
-        self.ensure_target_alive()?;
+    async fn cmd_fill(
+        &mut self,
+        ref_id: &str,
+        text: &str,
+        req_timeout_ms: u64,
+    ) -> Result<Value, AppError> {
+        let (current_url, matched_rules) = self
+            .preflight_ref_write(ActionCommand::Fill, ref_id, req_timeout_ms)
+            .await?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
         let target = match resolve_and_guard_target(
             &self.cdp,
@@ -1488,6 +2540,7 @@ impl SessionRuntime {
             Ok(t) => t,
             Err(err) => return Err(self.map_action_err(err)),
         };
+        self.commit_budget(matched_rules.as_deref())?;
         if let Err(err) = self
             .human
             .click_point(
@@ -1510,6 +2563,15 @@ impl SessionRuntime {
         {
             return Err(self.map_main_session_err(err));
         }
+        // Privacy: never record `fill` input text in the exploration journal.
+        self.record_explore_interaction(
+            "fill",
+            &current_url,
+            Some(&target.entry.role),
+            Some(&target.entry.name),
+            target.entry.input_type.as_deref(),
+            None,
+        );
         Ok(json!({
             "ref_id": ref_id,
             "length": text.chars().count(),
@@ -1517,8 +2579,15 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_type(&mut self, ref_id: &str, text: &str) -> Result<Value, AppError> {
-        self.ensure_target_alive()?;
+    async fn cmd_type(
+        &mut self,
+        ref_id: &str,
+        text: &str,
+        req_timeout_ms: u64,
+    ) -> Result<Value, AppError> {
+        let (current_url, matched_rules) = self
+            .preflight_ref_write(ActionCommand::Type, ref_id, req_timeout_ms)
+            .await?;
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
         let target = match resolve_and_guard_target(
             &self.cdp,
@@ -1533,6 +2602,7 @@ impl SessionRuntime {
             Ok(t) => t,
             Err(err) => return Err(self.map_action_err(err)),
         };
+        self.commit_budget(matched_rules.as_deref())?;
         if let Err(err) = self
             .human
             .click_point(
@@ -1555,6 +2625,15 @@ impl SessionRuntime {
         {
             return Err(self.map_main_session_err(err));
         }
+        // Privacy: never record `type` input text in the exploration journal.
+        self.record_explore_interaction(
+            "type",
+            &current_url,
+            Some(&target.entry.role),
+            Some(&target.entry.name),
+            target.entry.input_type.as_deref(),
+            None,
+        );
         Ok(json!({
             "ref_id": ref_id,
             "length": text.chars().count(),
@@ -1562,12 +2641,60 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_press(&mut self, key: &str) -> Result<Value, AppError> {
+    async fn cmd_press(&mut self, key: &str, req_timeout_ms: u64) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
+        let current_url = self.read_live_url_for_guard().await?;
+        if self.preset_state.is_none() {
+            self.maybe_auto_attach_for_url(&current_url)?;
+        }
+
+        let mut focused_role_name: Option<(String, String)> = None;
+        let matched_rules = if let Some(ref state) = self.preset_state {
+            let needs_focus = state.handle().compiled().action_rules.iter().any(|rule| {
+                rule.commands.contains(&ActionCommand::Press)
+                    && rule
+                        .match_key
+                        .iter()
+                        .any(|expected| expected.eq_ignore_ascii_case(key.trim()))
+                    && (!rule.match_role.is_empty() || rule.match_name_regex.is_some())
+            });
+            self.check_pre_write_handoff(&current_url).await?;
+            if needs_focus {
+                focused_role_name = match collect_focused_ax_node(&self.cdp, &self.frame_tree).await
+                {
+                    Ok(v) => v,
+                    Err(err) if is_session_gone_error(&err) => {
+                        return Err(self.map_main_session_err(err));
+                    }
+                    Err(_) => None,
+                };
+            }
+            let target = ActionTarget {
+                command: ActionCommand::Press,
+                current_url: &current_url,
+                ref_id: None,
+                role: focused_role_name.as_ref().map(|(r, _)| r.as_str()),
+                name: focused_role_name.as_ref().map(|(_, n)| n.as_str()),
+                key: Some(key),
+            };
+            self.enforce_write_pre(req_timeout_ms, Some(&target)).await?
+        } else {
+            None
+        };
+
         let driver = CdpInputDriver::new(self.cdp.clone(), self.frame_tree.page_session_id());
         if let Err(err) = self.human.press_key(&driver, key).await {
             return Err(self.map_main_session_err(err));
         }
+        self.commit_budget(matched_rules.as_deref())?;
+        self.record_explore_interaction(
+            "press",
+            &current_url,
+            focused_role_name.as_ref().map(|(r, _)| r.as_str()),
+            focused_role_name.as_ref().map(|(_, n)| n.as_str()),
+            None,
+            Some(key),
+        );
         Ok(json!({ "key": key }))
     }
 
@@ -1575,6 +2702,7 @@ impl SessionRuntime {
         &mut self,
         direction: ScrollDirection,
         px: Option<f64>,
+        req_timeout_ms: u64,
     ) -> Result<Value, AppError> {
         self.ensure_target_alive()?;
         let amount = px.unwrap_or(DEFAULT_SCROLL_PX);
@@ -1586,6 +2714,17 @@ impl SessionRuntime {
                 ),
             ));
         }
+
+        let current_url = self.read_live_url_for_guard().await?;
+        if self.preset_state.is_none() {
+            self.maybe_auto_attach_for_url(&current_url)?;
+        }
+        let matched_rules = if self.preset_state.is_some() {
+            self.check_pre_write_handoff(&current_url).await?;
+            self.enforce_write_pre(req_timeout_ms, None).await?
+        } else {
+            None
+        };
 
         let main_sid = self.frame_tree.page_session_id().to_string();
         match self.cdp.page_get_layout_metrics(&main_sid).await {
@@ -1610,6 +2749,8 @@ impl SessionRuntime {
         if let Err(err) = self.human.scroll_pulsed(&driver, dx, dy).await {
             return Err(self.map_main_session_err(err));
         }
+        self.commit_budget(matched_rules.as_deref())?;
+        self.record_explore_interaction("scroll", &current_url, None, None, None, None);
 
         Ok(json!({
             "direction": direction,
@@ -1634,6 +2775,11 @@ impl SessionRuntime {
                 self.ensure_target_alive()?;
 
                 let mut found = false;
+                let has_preset = self.preset_state.is_some();
+                let mut observed_urls = Vec::new();
+                let mut observed_ax_texts = Vec::new();
+                let mut main_url = self.last_url.clone().unwrap_or_default();
+
                 let main_sid = self.frame_tree.page_session_id().to_string();
                 let main_frame_id = self.frame_tree.main_frame_id().to_string();
                 let child_sessions = self.frame_tree.child_sessions();
@@ -1642,6 +2788,17 @@ impl SessionRuntime {
 
                 let mut targets: Vec<(String, Option<String>)> = vec![(main_sid.clone(), None)];
                 if let Ok(frame_tree_val) = self.cdp.page_get_frame_tree(&main_sid).await {
+                    if has_preset {
+                        if let Some(u) = frame_tree_val
+                            .pointer("/frameTree/frame/url")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            main_url = u.to_string();
+                            observed_urls.push(main_url.clone());
+                        }
+                        collect_frame_tree_urls(&frame_tree_val, &mut observed_urls);
+                    }
                     let mut same_origin_ids = Vec::new();
                     collect_same_origin_frames(
                         &frame_tree_val,
@@ -1654,14 +2811,30 @@ impl SessionRuntime {
                     }
                 }
                 for child in child_sessions {
+                    if has_preset && !child.url.is_empty() && !observed_urls.contains(&child.url) {
+                        observed_urls.push(child.url.clone());
+                    }
                     targets.push((child.session_id, None));
                 }
                 for (sid, fid) in targets {
                     if let Ok(raw) = self.cdp.ax_get_full_tree(&sid, fid.as_deref(), None).await {
+                        if has_preset {
+                            observed_ax_texts.extend(extract_handoff_texts_from_ax(&raw));
+                        }
                         if ax_tree_contains_text(&raw, substr) {
                             found = true;
-                            break;
+                            if !has_preset {
+                                break;
+                            }
                         }
+                    }
+                }
+                // Abort wait immediately if a CAPTCHA/login/handoff gate appears (never wait out gates).
+                if has_preset {
+                    if let Some((_, err)) =
+                        self.evaluate_signals_split(&main_url, &observed_urls, &observed_ax_texts)
+                    {
+                        return Err(err);
                     }
                 }
                 if found {
@@ -1767,7 +2940,23 @@ impl SessionRuntime {
         Ok(())
     }
 
-    async fn cmd_tab_new(&mut self, url: Option<&str>) -> Result<Value, AppError> {
+    async fn cmd_tab_new(
+        &mut self,
+        url: Option<&str>,
+        req_timeout_ms: u64,
+    ) -> Result<Value, AppError> {
+        let initial_dest = url.filter(|u| !u.is_empty() && *u != "about:blank");
+        // Validate auto-attach, nav policy, and budget BEFORE create_target so rejected calls leave zero orphan tabs.
+        if let Some(dest) = initial_dest {
+            self.maybe_auto_attach_for_url(dest)?;
+            if let Some(ref state) = self.preset_state {
+                if let NavPreDecision::Blocked(err) = state.evaluate_nav_pre(dest) {
+                    return Err(err);
+                }
+            }
+            self.check_budget_no_sleep(req_timeout_ms).await?;
+        }
+
         let new_window = !self.is_owned_chrome;
         let target_id = self.cdp.create_target("about:blank", new_window).await?;
         if !self.owned_targets.contains(&target_id) {
@@ -1777,8 +2966,8 @@ impl SessionRuntime {
         self.switch_frame_tree(&target_id, Some("about:blank".to_string()))
             .await?;
 
-        if let Some(dest) = url.filter(|u| !u.is_empty() && *u != "about:blank") {
-            let nav_data = self.cmd_open(dest).await?;
+        if let Some(dest) = initial_dest {
+            let nav_data = self.cmd_open(dest, req_timeout_ms).await?;
             return Ok(json!({
                 "target_id": target_id,
                 "url": nav_data["url"],
@@ -1872,6 +3061,190 @@ impl SessionRuntime {
         Ok(json!({ "closed": tid }))
     }
 
+    async fn collect_inactive_tab_signals(
+        &self,
+        target_id: &str,
+        fallback_url: &str,
+    ) -> Result<PageSignals, AppError> {
+        let mut temp_rx = self.cdp.subscribe_events();
+        let mut temp_tree = match attach_and_init_page(&self.cdp, target_id).await {
+            Ok(tree) => tree,
+            Err(err) if is_session_gone_error(&err) => return Ok(PageSignals::default()),
+            Err(err) => return Err(err),
+        };
+
+        let collect_res = async {
+            while let Ok(ev) = temp_rx.try_recv() {
+                temp_tree.apply_event(&ev);
+            }
+            let _ = drain_and_init_child_sessions(&self.cdp, &mut temp_tree).await;
+            collect_page_signals(&self.cdp, &temp_tree).await
+        }
+        .await;
+
+        for child in temp_tree.child_sessions() {
+            let _ = self
+                .cdp
+                .send(
+                    None,
+                    "Target.detachFromTarget",
+                    json!({ "sessionId": child.session_id }),
+                )
+                .await;
+        }
+        let _ = self
+            .cdp
+            .send(
+                None,
+                "Target.detachFromTarget",
+                json!({ "sessionId": temp_tree.page_session_id() }),
+            )
+            .await;
+
+        match collect_res {
+            Ok(mut signals) => {
+                if signals.urls.is_empty() && !fallback_url.is_empty() {
+                    signals.urls.push(fallback_url.to_string());
+                }
+                Ok(signals)
+            }
+            Err(err) if is_session_gone_error(&err) => Ok(PageSignals::default()),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn cmd_preset_resume(&mut self) -> Result<Value, AppError> {
+        if self.preset_state.is_none() {
+            return Ok(json!({
+                "resumed": false,
+                "preset": Value::Null,
+                "cleared_handoff": Value::Null,
+                "message": "no preset bound to this session",
+            }));
+        }
+
+        let live = self.live_owned_targets().await?;
+        let active_tid = (!self.frame_tree.is_target_gone())
+            .then(|| self.frame_tree.target_id().to_string());
+
+        let mut main_tab_urls: Vec<String> = Vec::new();
+        let mut iframe_urls: Vec<String> = Vec::new();
+        let mut all_ax_texts: Vec<String> = Vec::new();
+
+        for target in &live {
+            let signals = if active_tid.as_deref() == Some(target.target_id.as_str()) {
+                match collect_page_signals(&self.cdp, &self.frame_tree).await {
+                    Ok(mut s) => {
+                        if s.urls.is_empty() && !target.url.is_empty() {
+                            s.urls.push(target.url.clone());
+                        }
+                        s
+                    }
+                    Err(err) if is_session_gone_error(&err) => {
+                        let _ = self.map_main_session_err(err);
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                }
+            } else {
+                self.collect_inactive_tab_signals(&target.target_id, &target.url)
+                    .await?
+            };
+
+            if let Some((main_url, rest)) = signals.urls.split_first() {
+                main_tab_urls.push(main_url.clone());
+                for iframe_url in rest {
+                    if !iframe_url.is_empty() && !iframe_urls.contains(iframe_url) {
+                        iframe_urls.push(iframe_url.clone());
+                    }
+                }
+            } else if !target.url.is_empty() {
+                main_tab_urls.push(target.url.clone());
+            }
+            all_ax_texts.extend(signals.ax_texts);
+        }
+
+        // Verify subframe URLs against deny_urls/handoff_urls without rejecting benign third-party CDNs.
+        if !iframe_urls.is_empty() {
+            let ref_url = main_tab_urls
+                .first()
+                .map(String::as_str)
+                .unwrap_or("about:blank");
+            let iframe_hit = self
+                .preset_state
+                .as_mut()
+                .expect("checked is_some")
+                .evaluate_page_signals(
+                    &iframe_urls,
+                    &[],
+                    active_tid.as_deref(),
+                    ref_url,
+                    now_unix_ms(),
+                    false,
+                );
+            if let Some((_, err)) = iframe_hit {
+                let _ = self.persist_meta();
+                return Err(err);
+            }
+        }
+
+        let (preset_name, cleared) = {
+            let state = self.preset_state.as_mut().expect("checked is_some");
+            let cleared = state.try_resume(&main_tab_urls, &all_ax_texts)?;
+            (state.name().to_string(), cleared)
+        };
+        let _ = self.persist_meta();
+
+        Ok(json!({
+            "resumed": true,
+            "preset": preset_name,
+            "cleared_handoff": cleared,
+            "checked_tabs": live.len(),
+        }))
+    }
+
+    fn cmd_preset_status(&self) -> Value {
+        match self.preset_state {
+            Some(ref state) => {
+                let mut payload = state.status_json(now_unix_ms());
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("bound".to_string(), json!(true));
+                }
+                payload
+            }
+            None => json!({ "bound": false }),
+        }
+    }
+
+    fn cmd_explore_start(&mut self, fresh: bool) -> Result<Value, AppError> {
+        self.enable_explore(fresh)?;
+        Ok(self.cmd_explore_status())
+    }
+
+    fn cmd_explore_stop(&mut self) -> Result<Value, AppError> {
+        self.exploring = false;
+        self.explore_recorder = None;
+        self.sync_effective_pace();
+        self.persist_meta()?;
+        Ok(self.cmd_explore_status())
+    }
+
+    fn cmd_explore_status(&self) -> Value {
+        let path = explore_journal_path(&self.home, &self.session);
+        let event_count = match self.explore_recorder {
+            Some(ref rec) => rec.event_count(),
+            None => std::fs::read_to_string(&path)
+                .map(|raw| raw.lines().filter(|line| !line.trim().is_empty()).count())
+                .unwrap_or(0),
+        };
+        json!({
+            "exploring": self.exploring,
+            "journal_path": path.display().to_string(),
+            "event_count": event_count,
+            "pace": self.human.pace(),
+        })
+    }
+
     fn cmd_status(&self) -> Value {
         let cursor = self.human.cursor();
         let active_tid = if self.frame_tree.is_target_gone() {
@@ -1879,6 +3252,10 @@ impl SessionRuntime {
         } else {
             Some(self.frame_tree.target_id())
         };
+        let now_ms = now_unix_ms();
+        let explore_path = self
+            .exploring
+            .then(|| explore_journal_path(&self.home, &self.session).display().to_string());
         json!({
             "session": self.session.as_str(),
             "pid": std::process::id(),
@@ -1891,9 +3268,14 @@ impl SessionRuntime {
             "target_gone": self.frame_tree.is_target_gone(),
             "last_url": self.last_url,
             "pace": self.human.pace(),
+            "explicit_pace": self.explicit_pace,
             "seed": self.human.seed(),
             "attention_state": self.human.attention().as_str(),
             "cursor": { "x": cursor.0, "y": cursor.1 },
+            "preset": self.preset_state.as_ref().map(|s| s.status_json(now_ms)),
+            "handoff_pending": self.preset_state.as_ref().and_then(|s| s.handoff_pending().cloned()),
+            "exploring": self.exploring,
+            "explore_journal_path": explore_path,
         })
     }
 
@@ -1966,6 +3348,52 @@ async fn resolve_connection(
                 }
             }
         }
+    }
+}
+
+fn infer_preset_source(home: &Path, preset_dir: &Path) -> PresetSource {
+    let user_root = home.join("presets");
+    let canonical_user = std::fs::canonicalize(&user_root).unwrap_or(user_root);
+    let canonical_dir =
+        std::fs::canonicalize(preset_dir).unwrap_or_else(|_| preset_dir.to_path_buf());
+    if canonical_dir.starts_with(&canonical_user) {
+        PresetSource::User
+    } else {
+        PresetSource::Project
+    }
+}
+
+fn session_preset_mismatch_error(session: &SessionId, bound: &str, requested: &str) -> AppError {
+    AppError::new(
+        ErrorCode::SessionConfigMismatch,
+        format!(
+            "session {:?} is bound to preset {bound:?}, requested {requested:?}",
+            session.as_str()
+        ),
+    )
+    .with_hint("Use a different --session name or run `manual-browser close` before changing --preset.")
+}
+
+fn collect_frame_tree_urls(frame_tree_val: &Value, out: &mut Vec<String>) {
+    fn walk(node: &Value, out: &mut Vec<String>) {
+        if let Some(url) = node
+            .pointer("/frame/url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            if !out.iter().any(|existing| existing == url) {
+                out.push(url.to_string());
+            }
+        }
+        if let Some(children) = node.get("childFrames").and_then(Value::as_array) {
+            for child in children {
+                walk(child, out);
+            }
+        }
+    }
+
+    if let Some(root) = frame_tree_val.get("frameTree") {
+        walk(root, out);
     }
 }
 
@@ -2104,4 +3532,135 @@ fn ax_tree_contains_text(raw: &Value, needle: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PacePreset;
+
+    #[test]
+    fn test_resolve_effective_pace_precedence() {
+        // Explicit --pace wins over --explore and preset.default_pace.
+        assert_eq!(
+            resolve_effective_pace(Some(PacePreset::Brisk), true, Some(PacePreset::Careful)),
+            PacePreset::Brisk
+        );
+        assert_eq!(
+            resolve_effective_pace(Some(PacePreset::Natural), true, Some(PacePreset::Brisk)),
+            PacePreset::Natural
+        );
+        // --explore forces Careful over preset.default_pace when no explicit --pace is set.
+        assert_eq!(
+            resolve_effective_pace(None, true, Some(PacePreset::Brisk)),
+            PacePreset::Careful
+        );
+        assert_eq!(
+            resolve_effective_pace(None, true, None),
+            PacePreset::Careful
+        );
+        // preset.default_pace applies when neither explicit --pace nor --explore is active.
+        assert_eq!(
+            resolve_effective_pace(None, false, Some(PacePreset::Brisk)),
+            PacePreset::Brisk
+        );
+        assert_eq!(
+            resolve_effective_pace(None, false, Some(PacePreset::Careful)),
+            PacePreset::Careful
+        );
+        // Fallback default is Natural.
+        assert_eq!(
+            resolve_effective_pace(None, false, None),
+            PacePreset::Natural
+        );
+    }
+
+    #[test]
+    fn test_guarded_command_kind_handoff_rules() {
+        let allowed = [
+            DaemonCommand::Status,
+            DaemonCommand::Get {
+                kind: GetKind::Url,
+                ref_id: None,
+                attr: None,
+            },
+            DaemonCommand::Snapshot {
+                interactive_only: true,
+                delta: false,
+                max_depth: None,
+            },
+            DaemonCommand::Screenshot {
+                path: None,
+                full_page: false,
+                annotate: false,
+            },
+            DaemonCommand::TabList,
+            DaemonCommand::PresetStatus,
+            DaemonCommand::ExploreStatus,
+            DaemonCommand::PresetResume,
+            DaemonCommand::Close { keep_tab: false },
+            DaemonCommand::Shutdown {
+                retain_target: false,
+            },
+        ];
+        for cmd in allowed {
+            assert!(
+                PresetSessionState::is_allowed_during_handoff(guarded_command_kind(&cmd)),
+                "expected {cmd:?} to be allowed during handoff"
+            );
+        }
+
+        let blocked = [
+            DaemonCommand::TabUse {
+                target: "0".to_string(),
+            },
+            DaemonCommand::TabClose { target_id: None },
+            DaemonCommand::TabNew { url: None },
+            DaemonCommand::ExploreStart { fresh: false },
+            DaemonCommand::ExploreStop,
+            DaemonCommand::Wait {
+                ms: Some(100),
+                text: None,
+                timeout_ms: None,
+            },
+            DaemonCommand::Open {
+                url: "https://example.com".to_string(),
+            },
+            DaemonCommand::Back,
+            DaemonCommand::Forward,
+            DaemonCommand::Reload {
+                ignore_cache: false,
+            },
+            DaemonCommand::Click {
+                ref_id: "@e1".to_string(),
+            },
+            DaemonCommand::DblClick {
+                ref_id: "@e1".to_string(),
+            },
+            DaemonCommand::Hover {
+                ref_id: "@e1".to_string(),
+            },
+            DaemonCommand::Fill {
+                ref_id: "@e1".to_string(),
+                text: "x".to_string(),
+            },
+            DaemonCommand::Type {
+                ref_id: "@e1".to_string(),
+                text: "x".to_string(),
+            },
+            DaemonCommand::Press {
+                key: "Enter".to_string(),
+            },
+            DaemonCommand::Scroll {
+                direction: ScrollDirection::Down,
+                px: None,
+            },
+        ];
+        for cmd in blocked {
+            assert!(
+                !PresetSessionState::is_allowed_during_handoff(guarded_command_kind(&cmd)),
+                "expected {cmd:?} to be blocked during handoff"
+            );
+        }
+    }
 }

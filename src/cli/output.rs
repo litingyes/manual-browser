@@ -317,6 +317,12 @@ mod tests {
             pace: PacePreset::Natural,
             attention_state: "focused".to_string(),
             elapsed_ms: 12,
+            preset: None,
+            preset_binding: None,
+            preset_guide_hint: None,
+            handoff_required: None,
+            exploring: None,
+            warnings: Vec::new(),
         }
     }
 

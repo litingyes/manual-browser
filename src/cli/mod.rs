@@ -94,15 +94,24 @@ async fn dispatch(cli: Cli) -> i32 {
     };
     let explicit_pace = resolve_explicit_pace(&cli);
 
-    if let Commands::Daemon { idle_timeout_secs } = cli.command {
+    if let Commands::Daemon {
+        idle_timeout_secs,
+        preset,
+        explore,
+        project_presets_dir,
+    } = cli.command
+    {
         let opts = DaemonStartOpts {
             session,
             connection_mode: effective_mode,
-            pace: explicit_pace.unwrap_or(PacePreset::Natural),
+            explicit_pace,
             seed: cli.seed,
             chrome_path: cli.chrome_path,
             connect_timeout_ms: cli.connect_timeout,
             idle_timeout_secs,
+            preset,
+            project_presets_dir,
+            exploring: explore,
         };
         return match run_daemon(opts).await {
             Ok(()) => 0,
@@ -119,6 +128,12 @@ async fn dispatch(cli: Cli) -> i32 {
         pace: explicit_pace.unwrap_or(PacePreset::Natural),
         attention_state: "focused".to_string(),
         elapsed_ms: elapsed_start.elapsed().as_millis() as u64,
+        preset: None,
+        preset_binding: None,
+        preset_guide_hint: None,
+        handoff_required: None,
+        exploring: None,
+        warnings: Vec::new(),
     };
 
     match &cli.command {
@@ -233,11 +248,14 @@ async fn dispatch(cli: Cli) -> i32 {
     let start_opts = DaemonStartOpts {
         session: session.clone(),
         connection_mode: effective_mode,
-        pace: explicit_pace.unwrap_or(PacePreset::Natural),
+        explicit_pace,
         seed: cli.seed,
         chrome_path: cli.chrome_path.clone(),
         connect_timeout_ms: cli.connect_timeout,
         idle_timeout_secs,
+        preset: None,
+        project_presets_dir: None,
+        exploring: false,
     };
 
     let mut req = IpcRequest::new(command);

@@ -177,6 +177,11 @@ impl PresetSessionState {
         self.binding
     }
 
+    /// Upgrades an auto-matched preset binding to explicit without losing counters or handoff state.
+    pub fn upgrade_to_explicit(&mut self) {
+        self.binding = PresetBinding::Explicit;
+    }
+
     /// Returns the active handoff state, if paused.
     pub fn handoff_pending(&self) -> Option<&HandoffState> {
         self.handoff_pending.as_ref()

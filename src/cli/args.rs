@@ -259,6 +259,15 @@ pub enum Commands {
             default_value_t = DEFAULT_IDLE_TIMEOUT_SECS
         )]
         idle_timeout_secs: u64,
+        /// Optional explicit preset name to bind at daemon startup.
+        #[arg(long, hide = true)]
+        preset: Option<String>,
+        /// Enable exploration journal recording from daemon startup.
+        #[arg(long, hide = true)]
+        explore: bool,
+        /// Optional resolved project presets directory passed by the CLI launcher.
+        #[arg(long, hide = true)]
+        project_presets_dir: Option<PathBuf>,
     },
 }
 
