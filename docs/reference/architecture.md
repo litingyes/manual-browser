@@ -9,7 +9,7 @@ description: Process architecture, client-daemon IPC lifecycle, clean zero-Runti
 <ArchifyDiagram
   name="system-architecture"
   alt="manual-browser System Architecture & Clean CDP Boundary"
-  caption="End-to-end process boundaries linking the CLI client, persistent session daemon (__daemon), clean CDP gate (8 allowed domains, zero Runtime.*), local state directory, and owned Chrome tabs."
+  caption="End-to-end process boundaries linking the CLI client, persistent session daemon (__daemon), declarative Site Preset & Handoff boundary (src/preset), clean CDP gate (8 allowed domains, zero Runtime.*), local state directory, and owned Chrome tabs."
   eager
 />
 
@@ -21,10 +21,25 @@ description: Process architecture, client-daemon IPC lifecycle, clean zero-Runti
 - **State Layout (`$MANUAL_BROWSER_HOME`):**
   - `sessions/<session>/daemon.sock` (macOS/Linux `0600` Unix socket; automatically hashes to `$MANUAL_BROWSER_HOME/s/<hash>.sock` or temp dir when the path exceeds `SUN_LEN`) or `daemon.endpoint.json` (Windows `127.0.0.1:<port>` + 256-bit random token).
   - `sessions/<session>/daemon.lock` and `sessions/<session>/daemon.ready` (cold-start coordination).
-  - `sessions/<session>/daemon.meta.json` (PID, binary version, connection mode, WS URL, `owned_targets`, active `target_id`, `last_url`, pace, seed, owned Chrome PID).
+  - `sessions/<session>/daemon.meta.json` (PID, binary version, connection mode, WS URL, `owned_targets`, active `target_id`, `last_url`, pace, `explicit_pace`, seed, owned Chrome PID, preset binding, `handoff_pending`, and `exploring` state).
+  - `presets/<name>/` (user-global site presets shadowed by `<repo>/.manual-browser/presets/<name>/`).
+  - `state/presets/<name>--<scope-hash>.json` (and `.lock` for cross-process rolling write/cooldown ledgers; skipped for `--isolated` and `persist_windows = false`).
+  - `explore/<session>.jsonl` (privacy-safe exploration journal with `0700` dir / `0600` file permissions on Unix).
   - `profiles/<name>/` (`--profile` directories) and `tmp/<session>-<uuid>/` (`--isolated` directories).
   - `screenshots/` (default output directory when `screenshot [path]` omits `[path]`).
 - **Navigation Settle & Idle Shutdown:** Navigation settles promptly on same-document (`#hash`/SPA) and bfcache navigations as well as full page loads. After `MANUAL_BROWSER_IDLE_TIMEOUT_SECS` (default `1800` = 30 min), externally attached Chrome is detached cleanly while daemon-owned Chrome instances receive `Browser.close` and ephemeral `--isolated` directories are removed.
+
+---
+
+## Site Presets & Handoff Boundary (`src/preset`)
+
+`src/preset/` isolates declarative site-preset parsing, access matching, rolling budget persistence, and exploration synthesis from daemon transport logic:
+
+- **`schema.rs` & `matcher.rs`:** Validates `preset.toml` (`deny_unknown_fields`, slug IDs, size-limited regexes) and canonicalizes HTTP(S) URLs and host patterns (`*.example.com` subdomain-only).
+- **`loader.rs`:** Discovers project-over-user presets (never falling back to user on a broken project preset), skips unrelated broken presets during auto-match with `preset_invalid_skipped` warnings, and performs fail-closed `(mtime, len)` hot-reload.
+- **`ledger.rs`:** Persists 24-hour-pruned rolling write and cooldown timestamps under `$MANUAL_BROWSER_HOME/state/presets/<name>--<scope-hash>.json` using advisory locking (`flock` on Unix) and atomic `0600` writes. `--isolated` and `persist_windows = false` stay purely in memory.
+- **`policy.rs`:** Pure synchronous `PresetSessionState` engine evaluating `allow_domains`, `deny_urls`, `handoff_urls`, cross-frame AX text signals, `[[action_rules]]`, and session/rolling caps. `SessionRuntime::handle_request()` enforces the handoff gate *before* mutating `exploring`, `explicit_pace`, preset bindings, or `daemon.meta.json`.
+- **`explore.rs` & `draft.rs`:** Append-only sanitized JSONL exploration recording (query/fragment stripping, ID/token segment redaction, 120-char truncation, zero form values or cookies) plus starter `preset init` and `preset draft` synthesis.
 
 ---
 
@@ -69,5 +84,6 @@ Because `src/human/` depends only on the async `InputDriver` trait (`mouse_move`
 ## Related
 
 - [Chrome Profiles & Tabs](/guide/chrome-profiles) — connection modes and owned-tab isolation rules.
+- [Site Presets](/guide/site-presets) — declarative `preset.toml` schema, rolling budgets, handoff gating, and exploration drafting.
 - [Human Pacing Engine](/guide/human-pacing) — L1 kinematics and L2 cognitive pacing inside `src/human/`.
 - [AI Agent Workflows](/guide/ai-agents) — using snapshots, OOPIFs, and error recovery from an agent loop.

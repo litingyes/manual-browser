@@ -20,7 +20,8 @@
 - **Real Local Chrome, Zero Friction:** Attaches to your running Chrome default profile via Chrome 144+ `chrome://inspect/#remote-debugging` (`DevToolsActivePort`) and opens a dedicated window (`newWindow: true`), keeping your personal tabs untouched—or launches isolated profiles via `--profile` and `--isolated`.
 - **Human-Paced by Default:** All write interactions (`open`, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `scroll`) flow through a stateful engine implementing Minimum-Jerk cursor trajectories, Fitts's Law timing, LogNormal keystroke cadence with QWERTY typo correction, pulsed wheel scrolling, and a 3-state attention HMM. Read commands (`snapshot`, `get`, `screenshot`, `status`, `tab list`) execute with zero artificial delay.
 - **Clean CDP Invariant:** Uses only `Target`, `Page`, `Accessibility`, `DOM`, `Input`, `Network`, `Emulation`, and `Browser` CDP domains. Never calls `Runtime.*` or `Page.addScriptToEvaluateOnNewDocument`.
-- **Built for AI Agents:** Stable cross-frame `@eN` refs (including cross-origin OOPIFs), `--delta` snapshot diffs, pure-CDP pre-action drift and occlusion checks, offscreen PNG `@eN` annotation (`screenshot --annotate`), `--json` output envelopes, and embedded version-matched `skills`.
+- **Built for AI Agents:** Stable cross-frame `@eN` refs (including cross-origin OOPIFs), `--delta` snapshot diffs, pure-CDP pre-action drift and occlusion checks, offscreen PNG `@eN` annotation (`screenshot --annotate`), `--json` output envelopes, and embedded version-matched `skills` (`core` and `preset-author`).
+- **Declarative Site Presets & Human Handoff:** Optional `preset.toml` + `guide.md` packs scope navigation to allowed domains, enforce polite rolling budgets and cooldowns (`persist_windows`), pause automatically for login/2FA/verification (`handoff_required` → `preset resume`), and bootstrap cleanly from privacy-safe `--explore` journals (`preset draft`).
 
 ---
 
@@ -99,7 +100,8 @@ Read operations (`snapshot`, `get`, `screenshot --annotate`, `status`, `tab list
 | **Observation** | `snapshot [-i] [--delta] [--max-depth <n>]`, `get <url\|title\|text\|value\|attr\|box> [@ref] [attr]`, `screenshot [path] [--full-page] [--annotate]` |
 | **Interaction** | `click <@ref>`, `dblclick <@ref>`, `hover <@ref>`, `fill <@ref> <text>`, `type <@ref> <text>`, `press <key>`, `scroll <up\|down\|left\|right> [px]`, `wait <ms> \| wait --text <substr>` |
 | **Tabs & Session** | `tab list`, `tab new [url]`, `tab use <targetId\|index>`, `tab close [targetId]`, `status`, `close [--all] [--keep-tab]` |
-| **Diagnostics & Skills** | `doctor`, `skills list`, `skills get core` |
+| **Site Presets & Explore** | `--preset <name>`, `--explore`, `preset <list\|show\|guide\|init\|validate\|resume\|draft>`, `preset explore <start\|stop\|status\|summary>` |
+| **Diagnostics & Skills** | `doctor`, `skills list`, `skills get <core\|preset-author>` |
 
 ---
 
@@ -110,7 +112,7 @@ Read operations (`snapshot`, `get`, `screenshot --annotate`, `status`, `tab list
   <img alt="manual-browser System Architecture & Clean CDP Boundary" src="./docs/public/diagrams/en/system-architecture-light.svg">
 </picture>
 
-*Process boundaries connecting the CLI client, persistent session daemon (`__daemon`), clean CDP gate (8 allowed domains, zero `Runtime.*`), local state directory, and owned Chrome tabs. [Open interactive diagram ↗](https://manual-browser.vercel.app/diagrams/en/system-architecture.html)*
+*Process boundaries connecting the CLI client, persistent session daemon (`__daemon`), declarative Site Preset & Handoff boundary (`src/preset`), clean CDP gate (8 allowed domains, zero `Runtime.*`), local state directory, and owned Chrome tabs. [Open interactive diagram ↗](https://manual-browser.vercel.app/diagrams/en/system-architecture.html)*
 
 ---
 
@@ -121,6 +123,7 @@ Published online at https://manual-browser.vercel.app/:
 - [Documentation Home (English)](https://manual-browser.vercel.app/)
 - [Getting Started](https://manual-browser.vercel.app/guide/getting-started)
 - [Chrome Profiles & Tabs](https://manual-browser.vercel.app/guide/chrome-profiles)
+- [Site Presets](https://manual-browser.vercel.app/guide/site-presets)
 - [Human Pacing Engine](https://manual-browser.vercel.app/guide/human-pacing)
 - [AI Agent Workflows](https://manual-browser.vercel.app/guide/ai-agents)
 - [CLI Reference & Error Codes](https://manual-browser.vercel.app/reference/cli)

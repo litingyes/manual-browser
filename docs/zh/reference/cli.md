@@ -20,6 +20,8 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 | `--timeout <ms>` | — | `30000` | 命令执行与 `wait --text` 的超时时间（毫秒） |
 | `--seed <u64>` | — | 系统熵 | 会话创建时绑定的确定性随机种子 |
 | `--json` | — | `false` | 输出机器可读 JSON `{ ok, data, meta }` / `{ ok: false, error, meta }` |
+| `--preset <name>` | `MANUAL_BROWSER_PRESET` | — | 显式绑定指定站点预设（覆盖按主机名自动匹配） |
+| `--explore` | — | `false` | 记录脱敏探索日志（`$MANUAL_BROWSER_HOME/explore/<session>.jsonl`），并将默认节奏设为 `careful` |
 
 ---
 
@@ -70,11 +72,25 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 - `status` —— 查看守护进程 PID、版本、连接模式、节奏预设、注意力状态、`target_id`、`last_url`、`seed` 与光标坐标 `(x, y)`。若会话未运行，绝不冷启动守护进程。
 - `close [--all] [--keep-tab]` —— 关闭当前会话（`--all` 关闭所有活跃会话）；`--keep-tab`（不可与 `--all` 合用）可在分离时保留外部 Chrome 中的自有标签页。若会话未运行，绝不冷启动守护进程。
 
+### 站点预设与探索日志
+
+- `preset list` —— 列出项目级（`.manual-browser/presets/`）与用户级（`$MANUAL_BROWSER_HOME/presets/`）发现的全部预设（含损坏项）。
+- `preset show <name>` —— 查看预设编译详情、文件路径、校验状态；若匹配会话正在运行则合并实时用量。
+- `preset guide <name>` —— 输出预设目录中的 `guide.md` 操作说明。
+- `preset init <name> [--domain <host>] [--project | --user] [--force]` —— 初始化空白预设模板（`preset.toml` + `guide.md`，`--domain` 默认 `example.com`）。
+- `preset validate [name]` —— 校验单个或全部已发现预设；存在任何错误时以退出码 `2`（`preset_invalid`）失败。
+- `preset resume` —— 重新检查全部存活的自有标签页，并在 `handoff_required` 解除后恢复会话（未运行会话时不冷启动守护进程）。
+- `preset explore start [--fresh]` —— 在运行中会话开启探索日志记录（`--fresh` 会先清空原有日志）。
+- `preset explore stop` —— 停止当前会话的探索日志记录。
+- `preset explore status` —— 查询当前会话探索记录状态、日志路径、事件数与生效节奏。
+- `preset explore summary [--from-session <session>]` —— 汇总指定会话（默认 `--session`）的脱敏探索日志。
+- `preset draft <name> [--from-session <session>] [--project | --user] [--force]` —— 从脱敏探索日志合成预设草稿。
+
 ### 诊断与内置技能
 
 - `doctor` —— 检查 `home_dir`、Chrome 可执行文件、默认 `DevToolsActivePort` 连通性（脱敏输出 `ws_path_present`）及活跃会话列表。
 - `skills list` —— 列出内置 Agent 技能文档。
-- `skills get <name>` —— 输出指定技能 Markdown 文档（例如 `manual-browser skills get core`）。
+- `skills get <name>` —— 输出指定技能 Markdown 文档（`core` 或 `preset-author`）。
 
 ---
 
@@ -82,7 +98,7 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 
 传入 `--json` 时，每条命令输出一个统一结构化信封：
 
-- **成功：** `{ "ok": true, "data": <payload>, "meta": { session, target_id, pace, attention_state, elapsed_ms } }`
+- **成功：** `{ "ok": true, "data": <payload>, "meta": { session, target_id, pace, attention_state, elapsed_ms, preset?, preset_binding?, preset_guide_hint?, handoff_required?, exploring?, warnings? } }`
 - **失败：** `{ "ok": false, "error": { code, message, hint?, details? }, "meta": { ... } }`
 
 完整示例请参阅 [AI Agent 工作流](/zh/guide/ai-agents#json-返回格式)。
@@ -93,9 +109,10 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 
 | 变量名 | 默认值 | 用途 |
 | --- | --- | --- |
-| `MANUAL_BROWSER_HOME` | `~/.manual-browser` | 会话状态、隔离配置、临时目录及默认截图保存根目录 |
+| `MANUAL_BROWSER_HOME` | `~/.manual-browser` | 会话状态、隔离配置、临时目录、默认截图、用户级预设、滚动账本与探索日志根目录 |
 | `MANUAL_BROWSER_SESSION` | `default` | 默认 `--session` 名称 |
 | `MANUAL_BROWSER_PACE` | `natural` | 默认 `--pace` 预设 |
+| `MANUAL_BROWSER_PRESET` | — | 默认 `--preset` 名称 |
 | `MANUAL_BROWSER_PROFILE` | — | 默认 `--profile` 名称或路径 |
 | `MANUAL_BROWSER_CHROME_PATH` | — | 显式指定 Google Chrome 可执行文件路径 |
 | `MANUAL_BROWSER_IDLE_TIMEOUT_SECS` | `1800` | 守护进程空闲自动退出秒数（`0` 表示禁用超时退出） |
@@ -120,3 +137,9 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 | `cdp_error` | `1` | CDP 传输或协议命令错误 | 查看 `error.message` / `details`，必要时 `close` 后重启会话 |
 | `daemon_error` | `1` | 本地守护进程启动或 IPC 通信失败 | 运行 `doctor` 检查 `$MANUAL_BROWSER_HOME` 权限，或执行 `close` 重置 |
 | `invalid_args` | `2` | 命令行参数、标志组合或会话名无效 | 运行 `--help` 核对参数，修正冲突标志或越界数值 |
+| `preset_not_found` | `2` | 请求的站点预设（或其 `guide.md`）不存在 | 运行 `preset list` 检查已发现的项目级与用户级预设 |
+| `preset_invalid` | `2` | 预设名、`preset.toml` 语法/Schema/正则错误，或热重载失败 | 运行 `preset validate [name]` 并修复报告的错误 |
+| `preset_ambiguous` | `2` | 多个已发现预设同时匹配目标主机名 | 显式传入 `--preset <name>` 选择其中一个预设 |
+| `preset_blocked` | `1` | 目标 URL、协议、域名或操作被当前预设策略拒绝 | 遵守 `allow_domains`、`deny_urls` 与 `[[action_rules]]` 边界 |
+| `preset_rate_limited` | `1` | 写入预算或 `[[action_rules]]` 冷却/上限已触发 | 按 `error.details.retry_after_ms` 等待或遵守会话上限 |
+| `handoff_required` | `1` | 命中人工关卡（登录、2FA、结账或验证）或破坏性规则 | 请用户在 Chrome 中亲自完成后，再运行 `preset resume` |
