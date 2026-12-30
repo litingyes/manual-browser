@@ -3,6 +3,7 @@ pub mod explore;
 pub mod ledger;
 pub mod loader;
 pub mod matcher;
+pub mod meta;
 pub mod policy;
 pub mod schema;
 
@@ -20,6 +21,15 @@ pub use loader::{
 pub use matcher::{
     canonicalize_url_for_glob, extract_host_from_glob, host_matches_pattern,
     is_allowed_navigation_scheme, normalize_host_pattern, normalize_url_glob, url_glob_matches,
+};
+pub use meta::{
+    ALLOWED_LICENSES, ALLOWED_PACKAGE_FILES, CivilDate, GUIDE_FILE_NAME, MAX_GUIDE_MD_BYTES,
+    MAX_META_TAGS, MAX_META_TOML_BYTES, MAX_PACKAGE_BYTES, MAX_PRESET_TOML_BYTES, META_FILE_NAME,
+    PLACEHOLDER_MAINTAINER, PRESET_FILE_NAME, PresetMetaSpec, SOURCE_METADATA_FILE,
+    STALE_AFTER_DAYS, SemVer, SourceKind, SourceProvenance, bytes_to_hex_lower,
+    detect_local_modifications, evaluate_staleness, is_allowed_package_file,
+    max_bytes_for_package_file, read_optional_meta, read_source_provenance, sha256_hex,
+    validate_meta_toml, write_source_provenance,
 };
 pub use policy::{
     ActionTarget, GuardedCommandKind, HandoffState, HandoffTriggerKind, NavPreDecision,

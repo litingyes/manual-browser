@@ -24,6 +24,7 @@ pub enum ErrorCode {
     PresetBlocked,
     PresetRateLimited,
     HandoffRequired,
+    RegistryError,
 }
 
 impl ErrorCode {
@@ -49,6 +50,7 @@ impl ErrorCode {
             Self::PresetBlocked => "preset_blocked",
             Self::PresetRateLimited => "preset_rate_limited",
             Self::HandoffRequired => "handoff_required",
+            Self::RegistryError => "registry_error",
         }
     }
 
@@ -146,6 +148,7 @@ mod tests {
             (ErrorCode::PresetBlocked, "preset_blocked", 1),
             (ErrorCode::PresetRateLimited, "preset_rate_limited", 1),
             (ErrorCode::HandoffRequired, "handoff_required", 1),
+            (ErrorCode::RegistryError, "registry_error", 1),
         ];
 
         for (code, expected_str, expected_exit) in cases {
