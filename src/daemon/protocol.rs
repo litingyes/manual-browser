@@ -114,12 +114,21 @@ pub enum DaemonCommand {
     Status,
     PresetResume,
     PresetStatus,
+    PresetVerifyLive {
+        name: String,
+        #[serde(default)]
+        project_presets_dir: Option<PathBuf>,
+    },
     ExploreStart {
         #[serde(default)]
         fresh: bool,
     },
     ExploreStop,
     ExploreStatus,
+    ExploreCapture {
+        #[serde(default)]
+        note: Option<String>,
+    },
     Close {
         #[serde(default)]
         keep_tab: bool,

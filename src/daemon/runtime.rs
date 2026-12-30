@@ -30,10 +30,11 @@ use crate::launcher::{
     resolve_profile_dir, verify_active_port_reachable,
 };
 use crate::preset::{
-    ActionCommand, ActionTarget, AutoMatchResult, ExploreEvent, ExploreRecorder,
-    GuardedCommandKind, HandoffState, HandoffTriggerKind, NavPreDecision, PolicyDecision,
-    PresetBinding, PresetSessionState, PresetSource, PresetWarning, explore_journal_path,
-    load_preset_by_name, load_preset_from_dir, match_presets_for_host, redact_url_for_explore,
+    ActionCommand, ActionTarget, AutoMatchResult, ExploreEvent, ExploreLandmark, ExploreRecorder,
+    GuardedCommandKind, HandoffState, HandoffTriggerKind, MAX_CAPTURE_LANDMARKS, NavPreDecision,
+    PolicyDecision, PresetBinding, PresetSessionState, PresetSource, PresetWarning,
+    compute_landmark_delta, evaluate_live_audit, explore_journal_path, load_preset_by_name,
+    load_preset_from_dir, match_presets_for_host, redact_url_for_explore,
 };
 use crate::snapshot::tree::{
     FrameTransform, collect_same_origin_frames, extract_quad_rect, parse_content_size,
@@ -41,8 +42,9 @@ use crate::snapshot::tree::{
 };
 use crate::snapshot::{
     PageSignals, RefEntry, SnapshotOpts, SnapshotStore, annotate_png, capture_snapshot,
-    collect_focused_ax_node, collect_page_signals, count_readable_words,
-    extract_handoff_texts_from_ax, resolve_and_guard_target,
+    collect_focused_ax_node, collect_live_page_audit_snapshot, collect_page_signals,
+    count_readable_words, extract_handoff_texts_from_ax, extract_landmarks_from_ax,
+    resolve_and_guard_target,
 };
 
 const DEFAULT_SCROLL_PX: f64 = 500.0;
@@ -80,7 +82,9 @@ pub(crate) fn guarded_command_kind(cmd: &DaemonCommand) -> GuardedCommandKind {
         | DaemonCommand::Screenshot { .. }
         | DaemonCommand::TabList
         | DaemonCommand::PresetStatus
-        | DaemonCommand::ExploreStatus => GuardedCommandKind::Inspection,
+        | DaemonCommand::PresetVerifyLive { .. }
+        | DaemonCommand::ExploreStatus
+        | DaemonCommand::ExploreCapture { .. } => GuardedCommandKind::Inspection,
         DaemonCommand::Close { .. } | DaemonCommand::Shutdown { .. } => {
             GuardedCommandKind::Cleanup
         }
@@ -133,6 +137,7 @@ pub struct SessionRuntime {
     exploring: bool,
     explore_recorder: Option<ExploreRecorder>,
     last_explore_write_ms: Option<u64>,
+    last_explore_landmarks: Option<(String, String, Vec<String>)>,
     guide_hint_pending: bool,
     preset_newly_attached: bool,
     request_warnings: Vec<PresetWarning>,
@@ -425,6 +430,7 @@ impl SessionRuntime {
             exploring,
             explore_recorder,
             last_explore_write_ms: None,
+            last_explore_landmarks: None,
             guide_hint_pending,
             preset_newly_attached: false,
             request_warnings: Vec::new(),
@@ -513,8 +519,10 @@ impl SessionRuntime {
                 | DaemonCommand::TabClose { .. }
                 | DaemonCommand::Status
                 | DaemonCommand::PresetStatus
+                | DaemonCommand::PresetVerifyLive { .. }
                 | DaemonCommand::PresetResume
                 | DaemonCommand::ExploreStatus
+                | DaemonCommand::ExploreCapture { .. }
         );
         if !skip_sync {
             if let Err(err) = self.sync_events().await {
@@ -646,9 +654,22 @@ impl SessionRuntime {
             DaemonCommand::Status => (Ok(self.cmd_status()), None),
             DaemonCommand::PresetResume => (self.cmd_preset_resume().await, None),
             DaemonCommand::PresetStatus => (Ok(self.cmd_preset_status()), None),
+            DaemonCommand::PresetVerifyLive {
+                name,
+                project_presets_dir,
+            } => (
+                self.cmd_preset_verify_live(&name, project_presets_dir.as_deref())
+                    .await,
+                None,
+            ),
             DaemonCommand::ExploreStart { fresh } => (self.cmd_explore_start(fresh), None),
             DaemonCommand::ExploreStop => (self.cmd_explore_stop(), None),
             DaemonCommand::ExploreStatus => (Ok(self.cmd_explore_status()), None),
+            DaemonCommand::ExploreCapture { note } => (
+                self.cmd_explore_capture(note.as_deref(), is_handoff_pending)
+                    .await,
+                None,
+            ),
             DaemonCommand::Close { keep_tab } => {
                 self.cleanup_on_close(keep_tab).await;
                 (
@@ -1235,12 +1256,48 @@ impl SessionRuntime {
         prev.map(|p| now_ms.saturating_sub(p))
     }
 
-    fn record_explore_nav(&mut self, command: &str, url: &str, title: &str) {
+    fn compute_and_update_explore_delta(
+        &mut self,
+        host: &str,
+        path_pattern: &str,
+        landmarks: &[ExploreLandmark],
+    ) -> (Vec<String>, Vec<String>) {
+        let curr_keys: Vec<String> = landmarks.iter().map(ExploreLandmark::delta_key).collect();
+        let delta = match self.last_explore_landmarks {
+            Some((_, _, ref prev)) => compute_landmark_delta(prev, &curr_keys),
+            None => (Vec::new(), Vec::new()),
+        };
+        self.last_explore_landmarks = Some((host.to_string(), path_pattern.to_string(), curr_keys));
+        delta
+    }
+
+    async fn fetch_lightweight_landmarks(&self) -> Vec<ExploreLandmark> {
+        if self.frame_tree.is_target_gone() {
+            return Vec::new();
+        }
+        let main_sid = self.frame_tree.page_session_id();
+        match self.cdp.ax_get_full_tree(main_sid, None, None).await {
+            Ok(raw) => extract_landmarks_from_ax(&raw, MAX_CAPTURE_LANDMARKS),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn record_explore_nav(
+        &mut self,
+        command: &str,
+        url: &str,
+        title: &str,
+        landmarks: Option<&[ExploreLandmark]>,
+    ) {
         if self.explore_recorder.is_none() {
             return;
         }
         let Some((host, path_pattern)) = redact_url_for_explore(url) else {
             return;
+        };
+        let (delta_added, delta_removed) = match landmarks {
+            Some(lms) => self.compute_and_update_explore_delta(&host, &path_pattern, lms),
+            None => (Vec::new(), Vec::new()),
         };
         let now_ms = now_unix_ms();
         let interval_ms = self.next_explore_interval_ms(now_ms);
@@ -1253,13 +1310,14 @@ impl SessionRuntime {
                 path_pattern,
                 title: (!title.is_empty()).then(|| title.to_string()),
                 interval_ms,
-                delta_added: Vec::new(),
-                delta_removed: Vec::new(),
+                delta_added,
+                delta_removed,
             });
         }
     }
 
-    fn record_explore_interaction(
+    #[allow(clippy::too_many_arguments)]
+    async fn record_explore_interaction(
         &mut self,
         command: &str,
         url: &str,
@@ -1267,6 +1325,7 @@ impl SessionRuntime {
         name: Option<&str>,
         input_type: Option<&str>,
         key: Option<&str>,
+        check_route_change: bool,
     ) {
         if self.explore_recorder.is_none() {
             return;
@@ -1274,6 +1333,23 @@ impl SessionRuntime {
         let Some((host, path_pattern)) = redact_url_for_explore(url) else {
             return;
         };
+        let (after_host, after_path_pattern) = if check_route_change {
+            match self.read_url_and_title().await {
+                Ok((post_url, _)) => match redact_url_for_explore(&post_url) {
+                    Some((ah, ap)) if ah != host || ap != path_pattern => (Some(ah), Some(ap)),
+                    _ => (None, None),
+                },
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        let landmarks = self.fetch_lightweight_landmarks().await;
+        let cache_host = after_host.as_deref().unwrap_or(&host);
+        let cache_path = after_path_pattern.as_deref().unwrap_or(&path_pattern);
+        let (delta_added, delta_removed) =
+            self.compute_and_update_explore_delta(cache_host, cache_path, &landmarks);
+
         let now_ms = now_unix_ms();
         let interval_ms = self.next_explore_interval_ms(now_ms);
         if let Some(ref mut recorder) = self.explore_recorder {
@@ -1283,15 +1359,41 @@ impl SessionRuntime {
                 command: command.to_string(),
                 host,
                 path_pattern,
-                after_host: None,
-                after_path_pattern: None,
+                after_host,
+                after_path_pattern,
                 role: role.map(str::to_string),
                 name: name.map(str::to_string),
                 input_type: input_type.map(str::to_string),
                 key: key.map(str::to_string),
                 interval_ms,
-                delta_added: Vec::new(),
-                delta_removed: Vec::new(),
+                delta_added,
+                delta_removed,
+            });
+        }
+    }
+
+    fn record_explore_wait(
+        &mut self,
+        url: &str,
+        wait_text: Option<&str>,
+        wait_ms: Option<u64>,
+        matched: bool,
+    ) {
+        if self.explore_recorder.is_none() {
+            return;
+        }
+        let Some((host, path_pattern)) = redact_url_for_explore(url) else {
+            return;
+        };
+        if let Some(ref mut recorder) = self.explore_recorder {
+            let _ = recorder.record(ExploreEvent::Wait {
+                ts_ms: now_unix_ms(),
+                seq: None,
+                host,
+                path_pattern,
+                wait_text: wait_text.map(str::to_string),
+                wait_ms,
+                matched,
             });
         }
     }
@@ -1499,10 +1601,10 @@ impl SessionRuntime {
         Ok((url, String::new()))
     }
 
-    async fn count_page_readable_words(&self) -> usize {
+    async fn count_page_readable_words_and_landmarks(&self) -> (usize, Vec<ExploreLandmark>) {
         let main_sid = self.frame_tree.page_session_id();
         let Ok(raw) = self.cdp.ax_get_full_tree(main_sid, None, None).await else {
-            return 0;
+            return (0, Vec::new());
         };
         let mut text = String::new();
         if let Some(nodes) = raw.get("nodes").and_then(Value::as_array) {
@@ -1523,7 +1625,12 @@ impl SessionRuntime {
                 }
             }
         }
-        count_readable_words(&text)
+        let landmarks = if self.explore_recorder.is_some() {
+            extract_landmarks_from_ax(&raw, MAX_CAPTURE_LANDMARKS)
+        } else {
+            Vec::new()
+        };
+        (count_readable_words(&text), landmarks)
     }
 
     async fn cmd_open(&mut self, url: &str, req_timeout_ms: u64) -> Result<Value, AppError> {
@@ -1586,7 +1693,7 @@ impl SessionRuntime {
         }
         if self.preset_state.is_some() {
             if let Some(err) = self.check_post_nav_handoff(&current_url).await? {
-                self.record_explore_nav("open", &current_url, &current_title);
+                self.record_explore_nav("open", &current_url, &current_title, None);
                 return Err(err);
             }
             if let Some(reason_pattern) = nav_handoff_pattern {
@@ -1606,14 +1713,18 @@ impl SessionRuntime {
                 };
                 let _ = self.persist_meta();
                 self.record_explore_signal(&current_url, &state);
-                self.record_explore_nav("open", &current_url, &current_title);
+                self.record_explore_nav("open", &current_url, &current_title, None);
                 return Err(err);
             }
         }
 
-        self.record_explore_nav("open", &current_url, &current_title);
-
-        let words = self.count_page_readable_words().await;
+        let (words, nav_landmarks) = self.count_page_readable_words_and_landmarks().await;
+        self.record_explore_nav(
+            "open",
+            &current_url,
+            &current_title,
+            Some(&nav_landmarks),
+        );
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
         self.human.reading_dwell(&driver, words, 1.0).await?;
 
@@ -1715,7 +1826,7 @@ impl SessionRuntime {
         }
         if self.preset_state.is_some() {
             if let Some(err) = self.check_post_nav_handoff(&current_url).await? {
-                self.record_explore_nav(cmd_name, &current_url, &current_title);
+                self.record_explore_nav(cmd_name, &current_url, &current_title, None);
                 return Err(err);
             }
             if let Some(reason_pattern) = nav_handoff_pattern {
@@ -1735,14 +1846,18 @@ impl SessionRuntime {
                 };
                 let _ = self.persist_meta();
                 self.record_explore_signal(&current_url, &state);
-                self.record_explore_nav(cmd_name, &current_url, &current_title);
+                self.record_explore_nav(cmd_name, &current_url, &current_title, None);
                 return Err(err);
             }
         }
 
-        self.record_explore_nav(cmd_name, &current_url, &current_title);
-
-        let words = self.count_page_readable_words().await;
+        let (words, nav_landmarks) = self.count_page_readable_words_and_landmarks().await;
+        self.record_explore_nav(
+            cmd_name,
+            &current_url,
+            &current_title,
+            Some(&nav_landmarks),
+        );
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
         self.human.reading_dwell(&driver, words, 0.5).await?;
 
@@ -1784,14 +1899,18 @@ impl SessionRuntime {
         }
         if self.preset_state.is_some() {
             if let Some(err) = self.check_post_nav_handoff(&current_url).await? {
-                self.record_explore_nav("reload", &current_url, &current_title);
+                self.record_explore_nav("reload", &current_url, &current_title, None);
                 return Err(err);
             }
         }
 
-        self.record_explore_nav("reload", &current_url, &current_title);
-
-        let words = self.count_page_readable_words().await;
+        let (words, nav_landmarks) = self.count_page_readable_words_and_landmarks().await;
+        self.record_explore_nav(
+            "reload",
+            &current_url,
+            &current_title,
+            Some(&nav_landmarks),
+        );
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
         self.human.reading_dwell(&driver, words, 0.5).await?;
 
@@ -2472,7 +2591,9 @@ impl SessionRuntime {
             Some(&target.entry.name),
             target.entry.input_type.as_deref(),
             None,
-        );
+            true,
+        )
+        .await;
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -2513,7 +2634,9 @@ impl SessionRuntime {
             Some(&target.entry.name),
             target.entry.input_type.as_deref(),
             None,
-        );
+            true,
+        )
+        .await;
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -2554,7 +2677,9 @@ impl SessionRuntime {
             Some(&target.entry.name),
             target.entry.input_type.as_deref(),
             None,
-        );
+            false,
+        )
+        .await;
         Ok(json!({
             "ref_id": ref_id,
             "x": target.target_point.0,
@@ -2616,7 +2741,9 @@ impl SessionRuntime {
             Some(&target.entry.name),
             target.entry.input_type.as_deref(),
             None,
-        );
+            false,
+        )
+        .await;
         Ok(json!({
             "ref_id": ref_id,
             "length": text.chars().count(),
@@ -2678,7 +2805,9 @@ impl SessionRuntime {
             Some(&target.entry.name),
             target.entry.input_type.as_deref(),
             None,
-        );
+            false,
+        )
+        .await;
         Ok(json!({
             "ref_id": ref_id,
             "length": text.chars().count(),
@@ -2736,7 +2865,9 @@ impl SessionRuntime {
             focused_role_name.as_ref().map(|(_, n)| n.as_str()),
             None,
             Some(key),
-        );
+            true,
+        )
+        .await;
         Ok(json!({ "key": key }))
     }
 
@@ -2792,7 +2923,8 @@ impl SessionRuntime {
             return Err(self.map_main_session_err(err));
         }
         self.commit_budget(matched_rules.as_deref())?;
-        self.record_explore_interaction("scroll", &current_url, None, None, None, None);
+        self.record_explore_interaction("scroll", &current_url, None, None, None, None, false)
+            .await;
 
         Ok(json!({
             "direction": direction,
@@ -2880,10 +3012,12 @@ impl SessionRuntime {
                     }
                 }
                 if found {
+                    self.record_explore_wait(&main_url, Some(substr), None, true);
                     return Ok(json!({ "matched": true, "text": substr }));
                 }
                 let now = tokio::time::Instant::now();
                 if now >= deadline {
+                    self.record_explore_wait(&main_url, Some(substr), None, false);
                     return Err(AppError::new(
                         ErrorCode::ConnectTimeout,
                         format!(
@@ -2904,6 +3038,15 @@ impl SessionRuntime {
 
         if let Some(duration_ms) = ms {
             tokio::time::sleep(Duration::from_millis(duration_ms)).await;
+            if self.explore_recorder.is_some() {
+                let mut url = self.last_url.clone().unwrap_or_default();
+                if url.is_empty() || url.eq_ignore_ascii_case("about:blank") {
+                    if let Ok((live_url, _)) = self.read_url_and_title().await {
+                        url = live_url;
+                    }
+                }
+                self.record_explore_wait(&url, None, Some(duration_ms), true);
+            }
             return Ok(json!({ "waited_ms": duration_ms }));
         }
 
@@ -3272,6 +3415,119 @@ impl SessionRuntime {
         self.sync_effective_pace();
         self.persist_meta()?;
         Ok(self.cmd_explore_status())
+    }
+
+    async fn cmd_preset_verify_live(
+        &mut self,
+        name: &str,
+        project_presets_dir: Option<&Path>,
+    ) -> Result<Value, AppError> {
+        self.ensure_target_alive()?;
+        let effective_project_dir = project_presets_dir.or(self.project_presets_dir.as_deref());
+        let handle = load_preset_by_name(name, effective_project_dir, &self.home)?;
+
+        let snapshot = match collect_live_page_audit_snapshot(&self.cdp, &self.frame_tree).await {
+            Ok(s) => s,
+            Err(err) => return Err(self.map_main_session_err(err)),
+        };
+        let main_url = if !snapshot.main_url.trim().is_empty() {
+            snapshot.main_url
+        } else {
+            self.read_url_and_title()
+                .await
+                .map(|(u, _)| u)
+                .unwrap_or_default()
+        };
+
+        let report = evaluate_live_audit(
+            handle.compiled(),
+            &main_url,
+            &snapshot.subframe_urls,
+            &snapshot.main_ax_texts,
+            &snapshot.subframe_ax_texts,
+            &snapshot.interactive_elements,
+        );
+        serde_json::to_value(&report).map_err(|err| {
+            AppError::new(
+                ErrorCode::DaemonError,
+                format!("failed to serialize live audit report: {err}"),
+            )
+        })
+    }
+
+    async fn cmd_explore_capture(
+        &mut self,
+        note: Option<&str>,
+        is_handoff_pending: bool,
+    ) -> Result<Value, AppError> {
+        self.ensure_target_alive()?;
+        let snapshot = match collect_live_page_audit_snapshot(&self.cdp, &self.frame_tree).await {
+            Ok(s) => s,
+            Err(err) => return Err(self.map_main_session_err(err)),
+        };
+        let (main_url, title) = match self.read_url_and_title().await {
+            Ok((u, t)) => {
+                let effective_url = if !u.trim().is_empty() {
+                    u
+                } else {
+                    snapshot.main_url.clone()
+                };
+                (effective_url, t)
+            }
+            Err(_) => (snapshot.main_url.clone(), String::new()),
+        };
+
+        let Some((host, path_pattern)) = redact_url_for_explore(&main_url) else {
+            return Err(AppError::new(
+                ErrorCode::InvalidArgs,
+                format!("cannot capture exploration snapshot on non-HTTP(S) URL {main_url:?}"),
+            )
+            .with_hint("Navigate to an http:// or https:// page before running `preset explore capture`."));
+        };
+
+        let (delta_added, delta_removed) =
+            self.compute_and_update_explore_delta(&host, &path_pattern, &snapshot.landmarks);
+
+        let event = ExploreEvent::Capture {
+            ts_ms: now_unix_ms(),
+            seq: None,
+            host: host.clone(),
+            path_pattern: path_pattern.clone(),
+            title: (!title.is_empty()).then(|| title.clone()),
+            note: note.map(str::to_string),
+            ref_count: snapshot.ref_count,
+            landmarks: snapshot.landmarks.clone(),
+            delta_added: delta_added.clone(),
+            delta_removed: delta_removed.clone(),
+        };
+
+        let path = explore_journal_path(&self.home, &self.session);
+        if let Some(ref mut recorder) = self.explore_recorder {
+            recorder.record(event)?;
+        } else if !is_handoff_pending {
+            self.enable_explore(false)?;
+            if let Some(ref mut recorder) = self.explore_recorder {
+                recorder.record(event)?;
+            }
+        } else {
+            // Preserve handoff lock invariants: append only without flipping `exploring`, `pace`, or `daemon.meta.json`.
+            let mut temp_recorder = ExploreRecorder::new(&self.home, &self.session, false)?;
+            temp_recorder.record(event)?;
+        }
+
+        Ok(json!({
+            "host": host,
+            "path_pattern": path_pattern,
+            "title": (!title.is_empty()).then_some(title),
+            "note": note,
+            "ref_count": snapshot.ref_count,
+            "landmark_count": snapshot.landmarks.len(),
+            "landmarks": snapshot.landmarks,
+            "delta_added": delta_added,
+            "delta_removed": delta_removed,
+            "journal_path": path.display().to_string(),
+            "exploring": self.exploring,
+        }))
     }
 
     fn cmd_explore_status(&self) -> Value {

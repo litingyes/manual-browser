@@ -9,6 +9,7 @@ use crate::cdp::{
 };
 use crate::error::{AppError, ErrorCode};
 use crate::human::Rect;
+use crate::preset::{ExploreLandmark, LiveAxElement, MAX_CAPTURE_LANDMARKS};
 
 const BOX_MODEL_CONCURRENCY: usize = 16;
 
@@ -178,6 +179,20 @@ pub struct SnapshotOpts {
 pub struct PageSignals {
     pub urls: Vec<String>,
     pub ax_texts: Vec<String>,
+}
+
+/// Pure-CDP, read-only page snapshot used by `explore capture` and `preset verify --live`.
+///
+/// Never calls `DOM.getBoxModel`, never reads form input `value`, and never mutates `SnapshotStore`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveAuditSnapshot {
+    pub main_url: String,
+    pub subframe_urls: Vec<String>,
+    pub main_ax_texts: Vec<String>,
+    pub subframe_ax_texts: Vec<String>,
+    pub interactive_elements: Vec<LiveAxElement>,
+    pub landmarks: Vec<ExploreLandmark>,
+    pub ref_count: usize,
 }
 
 /// Result returned by [`capture_snapshot`].
@@ -671,6 +686,185 @@ pub async fn collect_page_signals(
     }
 
     Ok(PageSignals { urls, ax_texts })
+}
+
+const LANDMARK_ROLES: &[&str] = &[
+    "dialog",
+    "alertdialog",
+    "heading",
+    "button",
+    "link",
+    "tab",
+    "textbox",
+    "searchbox",
+    "combobox",
+    "menuitem",
+];
+
+/// Extracts compact `(role, name)` landmarks from a raw AX tree without reading input `value`.
+pub fn extract_landmarks_from_ax(raw: &Value, max: usize) -> Vec<ExploreLandmark> {
+    let Some(nodes) = raw.get("nodes").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in nodes {
+        if item
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(role) = ax_value_string(item.get("role")) else {
+            continue;
+        };
+        let role_lower = role.to_ascii_lowercase();
+        if !LANDMARK_ROLES.contains(&role_lower.as_str()) {
+            continue;
+        }
+        let Some(name) = ax_value_string(item.get("name")) else {
+            continue;
+        };
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lm = ExploreLandmark {
+            role: role_lower,
+            name: trimmed.to_string(),
+        };
+        if seen.insert(lm.clone()) {
+            out.push(lm);
+            if out.len() >= max {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Extracts interactive `(role, name)` descriptors from a raw AX tree without reading input `value`.
+pub fn extract_interactive_elements_from_ax(raw: &Value) -> Vec<LiveAxElement> {
+    let Some(nodes) = raw.get("nodes").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in nodes {
+        if item
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(role) = ax_value_string(item.get("role")) else {
+            continue;
+        };
+        let role_lower = role.to_ascii_lowercase();
+        if !INTERACTIVE_ROLES.contains(&role_lower.as_str()) {
+            continue;
+        }
+        let name = ax_value_string(item.get("name"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        out.push(LiveAxElement {
+            role: role_lower,
+            name,
+        });
+    }
+    out
+}
+
+/// Collects a pure-CDP read-only snapshot across the main frame, same-origin subframes, and
+/// attached OOPIF sessions using only `Page.getFrameTree` and `Accessibility.getFullAXTree`.
+///
+/// Never calls `DOM.getBoxModel` or `Runtime.*`, never reads input `value`, and never touches
+/// `SnapshotStore`.
+pub async fn collect_live_page_audit_snapshot(
+    cdp: &CdpClient,
+    frame_tree: &FrameSessionTree,
+) -> Result<LiveAuditSnapshot, AppError> {
+    ensure_target_alive(frame_tree)?;
+    let main_sid = frame_tree.page_session_id();
+    let main_frame_id = frame_tree.main_frame_id();
+
+    let (frame_tree_res, main_ax_res) = tokio::join!(
+        cdp.page_get_frame_tree(main_sid),
+        cdp.ax_get_full_tree(main_sid, None, None),
+    );
+    let frame_tree_val = frame_tree_res?;
+    let main_ax_raw = match main_ax_res {
+        Ok(raw) => Some(raw),
+        Err(err) if is_session_gone_error(&err) => return Err(err),
+        Err(_) => None,
+    };
+
+    let main_url = frame_tree_val
+        .pointer("/frameTree/frame/url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let oopif_sessions = frame_tree.child_sessions();
+    let all_urls = collect_observed_urls(None, Some(&frame_tree_val), &oopif_sessions);
+    let mut subframe_urls = Vec::new();
+    for url in all_urls {
+        if url != main_url && !subframe_urls.contains(&url) {
+            subframe_urls.push(url);
+        }
+    }
+
+    let main_ax_texts = main_ax_raw
+        .as_ref()
+        .map(extract_handoff_texts_from_ax)
+        .unwrap_or_default();
+    let mut interactive_elements = main_ax_raw
+        .as_ref()
+        .map(extract_interactive_elements_from_ax)
+        .unwrap_or_default();
+    let mut landmarks = main_ax_raw
+        .as_ref()
+        .map(|raw| extract_landmarks_from_ax(raw, MAX_CAPTURE_LANDMARKS))
+        .unwrap_or_default();
+
+    let mut subframe_ax_texts = Vec::new();
+    let child_trees = fetch_child_ax_trees(
+        cdp,
+        main_sid,
+        main_frame_id,
+        Some(&frame_tree_val),
+        main_ax_raw.as_ref(),
+        &oopif_sessions,
+    )
+    .await?;
+
+    let mut seen_lm: HashSet<ExploreLandmark> = landmarks.iter().cloned().collect();
+    for raw in child_trees {
+        subframe_ax_texts.extend(extract_handoff_texts_from_ax(&raw));
+        interactive_elements.extend(extract_interactive_elements_from_ax(&raw));
+        if landmarks.len() < MAX_CAPTURE_LANDMARKS {
+            for lm in extract_landmarks_from_ax(&raw, MAX_CAPTURE_LANDMARKS) {
+                if seen_lm.insert(lm.clone()) {
+                    landmarks.push(lm);
+                    if landmarks.len() >= MAX_CAPTURE_LANDMARKS {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let ref_count = interactive_elements.len();
+    Ok(LiveAuditSnapshot {
+        main_url,
+        subframe_urls,
+        main_ax_texts,
+        subframe_ax_texts,
+        interactive_elements,
+        landmarks,
+        ref_count,
+    })
 }
 
 /// Searches the main frame, same-origin subframes, and attached child OOPIF sessions

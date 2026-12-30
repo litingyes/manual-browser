@@ -2278,3 +2278,420 @@ message = "Confirm generate manually"
 
     assert_no_forbidden_cdp_calls(&mock);
 }
+
+#[tokio::test]
+async fn test_explore_capture_auto_enables_preserves_refs_and_tracks_delta() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("p-cap", true);
+    let mock = MockCdpServer::start().await;
+
+    let session = SessionId::parse("cap-e2e").unwrap();
+    let opts = start_opts(session.clone(), &mock.ws_url, None);
+    let handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(&env.home_dir, &session).await;
+
+    let open_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Open {
+            url: "https://cap.example.com/studio".to_string(),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(open_resp.ok);
+
+    let snap_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Snapshot {
+            interactive_only: true,
+            delta: false,
+            max_depth: None,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(snap_resp.ok);
+    let snap_text = snap_resp.data.unwrap()["text"].as_str().unwrap().to_string();
+    let preview_ref = extract_ref(&snap_text, "Preview");
+
+    let cap1 = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::ExploreCapture {
+            note: Some("Initial view".to_string()),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(cap1.ok, "capture 1 failed: {:?}", cap1.error);
+    let cap1_data = cap1.data.unwrap();
+    assert_eq!(cap1_data["exploring"], true);
+    assert_eq!(cap1_data["host"], "cap.example.com");
+    assert_eq!(cap1_data["path_pattern"], "/studio");
+    assert_eq!(cap1_data["note"], "Initial view");
+
+    mock.state.lock().unwrap().preview_label = "Export Report".to_string();
+    let cap2 = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::ExploreCapture {
+            note: Some("After label change".to_string()),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(cap2.ok);
+    let cap2_data = cap2.data.unwrap();
+    let added = cap2_data["delta_added"].as_array().unwrap();
+    let removed = cap2_data["delta_removed"].as_array().unwrap();
+    assert!(
+        added
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("Export Report")),
+        "expected Export Report in delta_added: {added:?}"
+    );
+    assert!(
+        removed
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("Preview")),
+        "expected Preview in delta_removed: {removed:?}"
+    );
+
+    let click_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Click {
+            ref_id: preview_ref,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(click_resp.ok, "ref click after capture failed: {:?}", click_resp.error);
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    handle.await.unwrap().unwrap();
+    assert_no_forbidden_cdp_calls(&mock);
+}
+
+#[tokio::test]
+async fn test_explore_capture_during_handoff_preserves_state_and_wait_events() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("p-hcw", true);
+    let mock = MockCdpServer::start().await;
+
+    write_preset_files(
+        &env.home_dir,
+        "hcw-app",
+        r#"
+schema_version = 1
+name = "hcw-app"
+domains = ["hcw.example.com"]
+default_pace = "brisk"
+
+[access]
+allow_domains = ["hcw.example.com"]
+
+[[action_rules]]
+id = "confirm-gen"
+commands = ["click"]
+match_role = ["button"]
+match_name_regex = "(?i)^generate$"
+mode = "handoff"
+"#,
+        Some("# HCW\n"),
+    );
+
+    let session = SessionId::parse("hcw-e2e").unwrap();
+    let opts = start_opts(session.clone(), &mock.ws_url, Some("hcw-app"));
+    let handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(&env.home_dir, &session).await;
+
+    let open_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Open {
+            url: "https://hcw.example.com/app".to_string(),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(open_resp.ok);
+
+    let start_exp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::ExploreStart { fresh: true }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(start_exp.ok);
+
+    let wait_ms = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Wait {
+            ms: Some(15),
+            text: None,
+            timeout_ms: None,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(wait_ms.ok);
+
+    let wait_ok = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Wait {
+            ms: None,
+            text: Some("Preview".to_string()),
+            timeout_ms: Some(1_000),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(wait_ok.ok);
+
+    let wait_to = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Wait {
+            ms: None,
+            text: Some("NeverAppearsXYZ".to_string()),
+            timeout_ms: Some(120),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(!wait_to.ok);
+
+    let stop_exp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::ExploreStop),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(stop_exp.ok);
+
+    let snap_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Snapshot {
+            interactive_only: true,
+            delta: false,
+            max_depth: None,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    let gen_ref = extract_ref(snap_resp.data.unwrap()["text"].as_str().unwrap(), "Generate");
+    let handoff = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Click { ref_id: gen_ref }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(!handoff.ok);
+    assert_eq!(handoff.error.unwrap().code, ErrorCode::HandoffRequired);
+
+    let meta_before = read_meta(&env.home_dir, &session).unwrap();
+    assert!(!meta_before.exploring);
+    assert_eq!(meta_before.pace, PacePreset::Brisk);
+
+    let cap_handoff = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::ExploreCapture {
+            note: Some("Captured on handoff".to_string()),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(cap_handoff.ok, "capture during handoff failed: {:?}", cap_handoff.error);
+    assert_eq!(cap_handoff.data.unwrap()["exploring"], false);
+
+    let meta_after = read_meta(&env.home_dir, &session).unwrap();
+    assert!(!meta_after.exploring, "handoff capture must not flip exploring");
+    assert_eq!(meta_after.pace, PacePreset::Brisk, "handoff capture must not change pace");
+
+    let events = manual_browser::preset::read_explore_journal(&explore_journal_path(
+        &env.home_dir,
+        &session,
+    ))
+    .unwrap();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        manual_browser::preset::ExploreEvent::Wait {
+            wait_ms: Some(15),
+            matched: true,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        manual_browser::preset::ExploreEvent::Wait {
+            wait_text: Some(t),
+            matched: true,
+            ..
+        } if t == "Preview"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        manual_browser::preset::ExploreEvent::Wait {
+            wait_text: Some(t),
+            matched: false,
+            ..
+        } if t == "NeverAppearsXYZ"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        manual_browser::preset::ExploreEvent::Capture {
+            note: Some(n),
+            ..
+        } if n == "Captured on handoff"
+    )));
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    handle.await.unwrap().unwrap();
+    assert_no_forbidden_cdp_calls(&mock);
+}
+
+#[tokio::test]
+async fn test_preset_verify_live_read_only_and_clean_cdp() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("p-vlive", true);
+    let mock = MockCdpServer::start().await;
+
+    write_preset_files(
+        &env.home_dir,
+        "bound-app",
+        r#"
+schema_version = 1
+name = "bound-app"
+domains = ["live.example.com"]
+"#,
+        Some("# Bound\n"),
+    );
+    write_preset_files(
+        &env.home_dir,
+        "audit-app",
+        r#"
+schema_version = 1
+name = "audit-app"
+domains = ["live.example.com"]
+
+[[action_rules]]
+id = "ok-gen"
+match_role = ["button"]
+match_name_regex = "(?i)^generate$"
+mode = "handoff"
+
+[[action_rules]]
+id = "missing-btn"
+match_role = ["button"]
+match_name_regex = "(?i)^nonexistent$"
+match_url_glob = "live.example.com/studio*"
+mode = "deny"
+"#,
+        Some("# Audit\n"),
+    );
+
+    let session = SessionId::parse("vlive-e2e").unwrap();
+    let opts = start_opts(session.clone(), &mock.ws_url, Some("bound-app"));
+    let handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(&env.home_dir, &session).await;
+
+    let open_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Open {
+            url: "https://live.example.com/studio".to_string(),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(open_resp.ok);
+
+    let method_count_before = mock.state.lock().unwrap().methods.len();
+    let verify_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::PresetVerifyLive {
+            name: "audit-app".to_string(),
+            project_presets_dir: None,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(verify_resp.ok, "verify live failed: {:?}", verify_resp.error);
+    let data = verify_resp.data.unwrap();
+    assert_eq!(data["preset"], "audit-app");
+    assert_eq!(data["domain_match"], true);
+    assert_eq!(data["allow_domains_ok"], true);
+    let rules = data["action_rules"].as_array().unwrap();
+    assert_eq!(rules[0]["status"], "rule_matched_ok");
+    assert_eq!(rules[1]["status"], "rule_unmatched_on_route");
+
+    let called_box_model = mock.state.lock().unwrap().methods[method_count_before..]
+        .iter()
+        .any(|(_, m, _)| m == "DOM.getBoxModel");
+    assert!(!called_box_model, "verify live must not invoke DOM.getBoxModel");
+
+    let ps = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::PresetStatus),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ps.data.unwrap()["name"], "bound-app");
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    handle.await.unwrap().unwrap();
+    assert_no_forbidden_cdp_calls(&mock);
+}
