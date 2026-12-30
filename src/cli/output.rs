@@ -813,6 +813,9 @@ fn format_status(data: &Value) -> String {
     let mut out = format!(
         "session: {session}\npid: {pid}\nversion: {version}\nmode: {mode}\npace: {pace}\nattention: {attention}\ntarget_id: {target}\nurl: {url}\nseed: {seed}\ncursor: ({cx:.1}, {cy:.1})"
     );
+    if let Some(wid) = data.get("window_id").and_then(Value::as_i64) {
+        out.push_str(&format!("\nwindow_id: {wid}"));
+    }
     if let Some(preset_name) = data.pointer("/preset/name").and_then(Value::as_str) {
         let binding = data
             .pointer("/preset/binding")

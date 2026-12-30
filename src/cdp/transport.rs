@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::cdp::types::{CdpErrorPayload, CdpEvent, TargetInfo, validate_cdp_method};
+use crate::cdp::types::{
+    CdpErrorPayload, CdpEvent, TargetInfo, is_method_not_found, validate_cdp_method,
+};
 use crate::error::{AppError, ErrorCode};
 
 /// Default delay before notifying the user that Chrome may be waiting on approval.
@@ -327,13 +329,25 @@ impl CdpClient {
 
     /// Creates a new page target, explicitly serializing `newWindow`.
     pub async fn create_target(&self, url: &str, new_window: bool) -> Result<String, AppError> {
-        let res = self
-            .send(
-                None,
-                "Target.createTarget",
-                json!({ "url": url, "newWindow": new_window }),
-            )
-            .await?;
+        self.create_target_with_options(url, new_window, false)
+            .await
+    }
+
+    /// Creates a new page target with explicit `newWindow` and optional `background` placement.
+    ///
+    /// Never sends `background: true` alongside `newWindow: true` to avoid Chromium/macOS quirks.
+    pub async fn create_target_with_options(
+        &self,
+        url: &str,
+        new_window: bool,
+        background: bool,
+    ) -> Result<String, AppError> {
+        let params = if background && !new_window {
+            json!({ "url": url, "newWindow": false, "background": true })
+        } else {
+            json!({ "url": url, "newWindow": new_window })
+        };
+        let res = self.send(None, "Target.createTarget", params).await?;
         res.get("targetId")
             .and_then(Value::as_str)
             .map(ToString::to_string)
@@ -676,6 +690,26 @@ impl CdpClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// Returns the Chrome `windowId` containing `target_id` (`Browser.getWindowForTarget`),
+    /// or `Ok(None)` if the endpoint does not support the method (`-32601`) or omits `windowId`.
+    pub async fn browser_get_window_for_target(
+        &self,
+        target_id: &str,
+    ) -> Result<Option<i64>, AppError> {
+        match self
+            .send(
+                None,
+                "Browser.getWindowForTarget",
+                json!({ "targetId": target_id }),
+            )
+            .await
+        {
+            Ok(val) => Ok(val.get("windowId").and_then(Value::as_i64)),
+            Err(err) if is_method_not_found(&err) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// Requests graceful browser shutdown (`Browser.close`).

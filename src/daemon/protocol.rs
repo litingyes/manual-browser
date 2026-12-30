@@ -103,9 +103,13 @@ pub enum DaemonCommand {
     TabNew {
         #[serde(default)]
         url: Option<String>,
+        #[serde(default)]
+        focus: bool,
     },
     TabUse {
         target: String,
+        #[serde(default)]
+        focus: bool,
     },
     TabClose {
         #[serde(default)]
@@ -273,6 +277,8 @@ pub struct DaemonMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolated_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_path: Option<PathBuf>,
@@ -314,6 +320,7 @@ mod tests {
 
         let meta: DaemonMeta = serde_json::from_value(legacy_json).expect("legacy DaemonMeta");
         assert_eq!(meta.explicit_pace, None);
+        assert_eq!(meta.window_id, None);
         assert_eq!(meta.preset_name, None);
         assert_eq!(meta.preset_path, None);
         assert_eq!(meta.preset_binding, None);
@@ -345,6 +352,7 @@ mod tests {
             seed: 7,
             owned_chrome_pid: Some(100),
             isolated_dir: None,
+            window_id: Some(42),
             preset_name: Some("google-flow".to_string()),
             preset_path: Some(PathBuf::from("/tmp/presets/google-flow")),
             preset_binding: Some(PresetBinding::Explicit),
@@ -355,6 +363,7 @@ mod tests {
         let encoded = serde_json::to_string(&meta).unwrap();
         let decoded: DaemonMeta = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.explicit_pace, Some(PacePreset::Brisk));
+        assert_eq!(decoded.window_id, Some(42));
         assert_eq!(decoded.preset_name.as_deref(), Some("google-flow"));
         assert_eq!(
             decoded.preset_path.as_deref(),

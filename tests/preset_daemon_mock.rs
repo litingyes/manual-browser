@@ -1099,6 +1099,7 @@ deny_urls = ["scoped.example.com/admin/delete*"]
         &session,
         &IpcRequest::new(DaemonCommand::TabNew {
             url: Some("https://evil.example.org/orphan".to_string()),
+            focus: false,
         }),
         Duration::from_secs(5),
     )
@@ -1236,6 +1237,7 @@ handoff_text_patterns = ["verify you are human"]
         &session,
         &IpcRequest::new(DaemonCommand::TabNew {
             url: Some("https://gated.example.com/other".to_string()),
+            focus: false,
         }),
         Duration::from_secs(5),
     )
@@ -1252,6 +1254,7 @@ handoff_text_patterns = ["verify you are human"]
         &session,
         &IpcRequest::new(DaemonCommand::TabUse {
             target: "owned-1".to_string(),
+            focus: false,
         }),
         Duration::from_secs(5),
     )
@@ -1358,6 +1361,7 @@ handoff_text_patterns = ["verify you are human"]
         &session,
         &IpcRequest::new(DaemonCommand::TabUse {
             target: tab2_id.clone(),
+            focus: false,
         }),
         Duration::from_secs(5),
     )

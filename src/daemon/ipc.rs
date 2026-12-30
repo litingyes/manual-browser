@@ -7,8 +7,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rand::RngCore;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
@@ -18,6 +19,7 @@ use crate::daemon::protocol::{DaemonMeta, EndpointInfo};
 use crate::error::{AppError, ErrorCode};
 
 const MAX_IPC_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EXTERNAL_WINDOW_BROWSERS: usize = 16;
 /// Structured error detail reason emitted when no daemon listener exists yet.
 pub const DAEMON_ABSENT_REASON: &str = "daemon_absent";
 /// Structured error detail reason emitted when a daemon listener is already bound.
@@ -153,6 +155,223 @@ pub fn daemon_log_path(home: &Path, session: &SessionId) -> PathBuf {
 /// Returns the default screenshots output directory (`$MANUAL_BROWSER_HOME/screenshots`).
 pub fn screenshots_dir(home: &Path) -> PathBuf {
     home.join("screenshots")
+}
+
+/// Returns the shared external-window registry directory (`$MANUAL_BROWSER_HOME/state`).
+pub fn state_dir(home: &Path) -> PathBuf {
+    home.join("state")
+}
+
+/// Returns the shared external-window registry path (`$MANUAL_BROWSER_HOME/state/external-windows.json`).
+pub fn external_windows_path(home: &Path) -> PathBuf {
+    state_dir(home).join("external-windows.json")
+}
+
+/// Returns the shared external-window registry lock path (`$MANUAL_BROWSER_HOME/state/external-windows.lock`).
+pub fn external_windows_lock_path(home: &Path) -> PathBuf {
+    state_dir(home).join("external-windows.lock")
+}
+
+/// Persistent mapping from hashed external browser WebSocket URL to its dedicated window anchors.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ExternalWindowRegistry {
+    #[serde(default)]
+    pub browsers: HashMap<String, ExternalWindowEntry>,
+}
+
+/// Anchor targets recorded for one external Chrome instance's dedicated `manual-browser` window.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExternalWindowEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<i64>,
+    #[serde(default)]
+    pub target_ids: Vec<String>,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+}
+
+fn external_window_key(ws_url: &str) -> String {
+    let digest = Sha256::digest(ws_url.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push(hex_nibble(byte >> 4));
+        out.push(hex_nibble(byte & 0x0f));
+    }
+    out
+}
+
+fn cap_external_window_browsers(registry: &mut ExternalWindowRegistry) {
+    while registry.browsers.len() > MAX_EXTERNAL_WINDOW_BROWSERS {
+        let oldest_key = registry
+            .browsers
+            .iter()
+            .min_by_key(|(k, v)| (v.updated_at_ms, k.as_str()))
+            .map(|(k, _)| k.clone());
+        match oldest_key {
+            Some(k) => {
+                registry.browsers.remove(&k);
+            }
+            None => break,
+        }
+    }
+}
+
+fn dedup_push(list: &mut Vec<String>, items: &[String]) {
+    for item in items {
+        if !item.is_empty() && !list.iter().any(|existing| existing == item) {
+            list.push(item.clone());
+        }
+    }
+}
+
+/// Reads the external-window entry for `ws_url` (keyed by SHA-256 hex digest).
+pub fn read_external_window_entry(home: &Path, ws_url: &str) -> Option<ExternalWindowEntry> {
+    let reg: ExternalWindowRegistry = read_json_optional(&external_windows_path(home))?;
+    let key = external_window_key(ws_url);
+    reg.browsers.get(&key).cloned()
+}
+
+/// Updates or inserts the dedicated-window anchor entry for `ws_url`.
+///
+/// Callers must hold [`ExternalWindowLock`]. Never stores raw `ws_url` on disk.
+pub fn upsert_external_window_targets(
+    home: &Path,
+    ws_url: &str,
+    window_id: Option<i64>,
+    live_target_ids: &[String],
+    add_target_ids: &[String],
+) -> Result<(), AppError> {
+    let state = state_dir(home);
+    ensure_private_dir(&state, "state directory")?;
+    let path = external_windows_path(home);
+    let mut reg: ExternalWindowRegistry = read_json_optional(&path).unwrap_or_default();
+    let key = external_window_key(ws_url);
+
+    let mut entry = reg.browsers.remove(&key).unwrap_or(ExternalWindowEntry {
+        window_id: None,
+        target_ids: Vec::new(),
+        updated_at_ms: 0,
+    });
+    if !live_target_ids.is_empty() {
+        entry
+            .target_ids
+            .retain(|tid| live_target_ids.iter().any(|live| live == tid));
+    }
+    if window_id.is_some() {
+        entry.window_id = window_id;
+    }
+    dedup_push(&mut entry.target_ids, add_target_ids);
+    if !entry.target_ids.is_empty() {
+        entry.updated_at_ms = now_unix_ms();
+        reg.browsers.insert(key, entry);
+        cap_external_window_browsers(&mut reg);
+    }
+    write_json_atomic(&path, &reg)
+}
+
+/// Replaces the dedicated-window anchor entry for `ws_url` with a fresh window and target list.
+///
+/// Callers must hold [`ExternalWindowLock`]. Never stores raw `ws_url` on disk.
+pub fn replace_external_window_entry(
+    home: &Path,
+    ws_url: &str,
+    window_id: Option<i64>,
+    target_ids: &[String],
+) -> Result<(), AppError> {
+    let state = state_dir(home);
+    ensure_private_dir(&state, "state directory")?;
+    let path = external_windows_path(home);
+    let mut reg: ExternalWindowRegistry = read_json_optional(&path).unwrap_or_default();
+    let key = external_window_key(ws_url);
+
+    let mut deduped = Vec::new();
+    dedup_push(&mut deduped, target_ids);
+    if deduped.is_empty() {
+        reg.browsers.remove(&key);
+    } else {
+        reg.browsers.insert(
+            key,
+            ExternalWindowEntry {
+                window_id,
+                target_ids: deduped,
+                updated_at_ms: now_unix_ms(),
+            },
+        );
+        cap_external_window_browsers(&mut reg);
+    }
+    write_json_atomic(&path, &reg)
+}
+
+/// Removes `removed_target_ids` from the entry for `ws_url`, deleting the entry if it becomes empty.
+///
+/// Callers must hold [`ExternalWindowLock`].
+pub fn prune_external_window_targets_locked(
+    home: &Path,
+    ws_url: &str,
+    removed_target_ids: &[String],
+) -> Result<(), AppError> {
+    if removed_target_ids.is_empty() {
+        return Ok(());
+    }
+    let path = external_windows_path(home);
+    let Some(mut reg) = read_json_optional::<ExternalWindowRegistry>(&path) else {
+        return Ok(());
+    };
+    let key = external_window_key(ws_url);
+    let Some(entry) = reg.browsers.get_mut(&key) else {
+        return Ok(());
+    };
+    let before = entry.target_ids.len();
+    entry
+        .target_ids
+        .retain(|tid| !removed_target_ids.iter().any(|rem| rem == tid));
+    if entry.target_ids.len() == before {
+        return Ok(());
+    }
+    if entry.target_ids.is_empty() {
+        reg.browsers.remove(&key);
+    } else {
+        entry.updated_at_ms = now_unix_ms();
+    }
+    write_json_atomic(&path, &reg)
+}
+
+/// Acquires [`ExternalWindowLock`] and prunes `removed_target_ids` for `ws_url`.
+pub async fn prune_external_window_targets(
+    home: &Path,
+    ws_url: &str,
+    removed_target_ids: &[String],
+) -> Result<(), AppError> {
+    if removed_target_ids.is_empty() {
+        return Ok(());
+    }
+    let _lock = ExternalWindowLock::acquire(home, Duration::from_secs(2)).await?;
+    prune_external_window_targets_locked(home, ws_url, removed_target_ids)
+}
+
+/// Collects deduplicated `owned_targets` across sibling external sessions matching `ws_url`.
+pub fn collect_sibling_session_targets(home: &Path, ws_url: &str) -> Vec<String> {
+    let sessions_root = home.join("sessions");
+    let Ok(entries) = std::fs::read_dir(&sessions_root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let meta_file = entry.path().join("daemon.meta.json");
+        let Some(meta) = read_json_optional::<DaemonMeta>(&meta_file) else {
+            continue;
+        };
+        if meta.owned_chrome_pid.is_none() && meta.ws_url == ws_url {
+            dedup_push(&mut out, &meta.owned_targets);
+        }
+    }
+    out
 }
 
 /// Ensures a directory exists with restrictive permissions on Unix (`0700`).
@@ -562,6 +781,13 @@ pub struct SessionLock {
     _in_process: OwnedMutexGuard<()>,
 }
 
+/// Exclusive in-process and cross-process guard backed by `state/external-windows.lock`.
+pub struct ExternalWindowLock {
+    // Declared before `_in_process` so the OS file lock is released before waking same-process waiters.
+    _file: LockFileGuard,
+    _in_process: OwnedMutexGuard<()>,
+}
+
 fn in_process_lock(path: &Path) -> Arc<Mutex<()>> {
     let map = IN_PROCESS_LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
@@ -570,6 +796,48 @@ fn in_process_lock(path: &Path) -> Arc<Mutex<()>> {
             .entry(path.to_path_buf())
             .or_insert_with(|| Arc::new(Mutex::new(()))),
     )
+}
+
+async fn acquire_named_lock(
+    path: PathBuf,
+    timeout: Duration,
+    label: &str,
+) -> Result<(LockFileGuard, OwnedMutexGuard<()>), AppError> {
+    let proc_mutex = in_process_lock(&path);
+    let deadline = tokio::time::Instant::now() + timeout;
+
+    let in_process = tokio::time::timeout(timeout, proc_mutex.lock_owned())
+        .await
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::DaemonError,
+                format!(
+                    "timed out acquiring {label} {} after {}ms",
+                    path.display(),
+                    timeout.as_millis()
+                ),
+            )
+        })?;
+
+    loop {
+        if let Some(file_guard) = LockFileGuard::try_acquire(&path, false, label)? {
+            return Ok((file_guard, in_process));
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(AppError::new(
+                ErrorCode::DaemonError,
+                format!(
+                    "timed out waiting for {label} {} after {}ms",
+                    path.display(),
+                    timeout.as_millis()
+                ),
+            ));
+        }
+        // Never steal a lock after a short timeout; always back off before retrying.
+        let remaining = deadline.saturating_duration_since(now);
+        tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
+    }
 }
 
 impl SessionLock {
@@ -583,45 +851,29 @@ impl SessionLock {
         timeout: Duration,
     ) -> Result<Self, AppError> {
         ensure_session_dir(home, session)?;
-        let path = lock_path(home, session);
-        let proc_mutex = in_process_lock(&path);
-        let deadline = tokio::time::Instant::now() + timeout;
+        let (file, in_process) =
+            acquire_named_lock(lock_path(home, session), timeout, "daemon lock").await?;
+        Ok(Self {
+            _file: file,
+            _in_process: in_process,
+        })
+    }
+}
 
-        let in_process = tokio::time::timeout(timeout, proc_mutex.lock_owned())
-            .await
-            .map_err(|_| {
-                AppError::new(
-                    ErrorCode::DaemonError,
-                    format!(
-                        "timed out acquiring session lock {} after {}ms",
-                        path.display(),
-                        timeout.as_millis()
-                    ),
-                )
-            })?;
-
-        loop {
-            if let Some(file_guard) = LockFileGuard::try_acquire(&path, false, "daemon lock")? {
-                return Ok(Self {
-                    _file: file_guard,
-                    _in_process: in_process,
-                });
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return Err(AppError::new(
-                    ErrorCode::DaemonError,
-                    format!(
-                        "timed out waiting for daemon lock {} after {}ms",
-                        path.display(),
-                        timeout.as_millis()
-                    ),
-                ));
-            }
-            // Never steal a lock after a short timeout; always back off before retrying.
-            let remaining = deadline.saturating_duration_since(now);
-            tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
-        }
+impl ExternalWindowLock {
+    /// Acquires `state/external-windows.lock`, waiting up to `timeout`.
+    pub async fn acquire(home: &Path, timeout: Duration) -> Result<Self, AppError> {
+        ensure_private_dir(&state_dir(home), "state directory")?;
+        let (file, in_process) = acquire_named_lock(
+            external_windows_lock_path(home),
+            timeout,
+            "external windows lock",
+        )
+        .await?;
+        Ok(Self {
+            _file: file,
+            _in_process: in_process,
+        })
     }
 }
 
@@ -1057,6 +1309,110 @@ mod tests {
         drop(listener);
         cleanup_ipc_files(&home, &session);
         assert!(!sock.exists());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn test_external_window_registry_hashes_ws_url_caps_and_prunes() {
+        let short_id = &Uuid::new_v4().simple().to_string()[..8];
+        let home = std::env::temp_dir().join(format!("mb-extwin-{short_id}"));
+        let secret_ws = "ws://127.0.0.1:9222/devtools/browser/super-secret-token";
+
+        {
+            let _lock = ExternalWindowLock::acquire(&home, Duration::from_secs(2))
+                .await
+                .unwrap();
+            upsert_external_window_targets(
+                &home,
+                secret_ws,
+                Some(7),
+                &[],
+                &["T1".to_string(), "T2".to_string(), "T1".to_string()],
+            )
+            .unwrap();
+        }
+
+        let raw = std::fs::read_to_string(external_windows_path(&home)).unwrap();
+        assert!(
+            !raw.contains(secret_ws) && !raw.contains("super-secret-token"),
+            "external-windows.json must never store raw ws_url secrets: {raw}"
+        );
+
+        let entry = read_external_window_entry(&home, secret_ws).unwrap();
+        assert_eq!(entry.window_id, Some(7));
+        assert_eq!(entry.target_ids, vec!["T1".to_string(), "T2".to_string()]);
+
+        // Upsert with live_target_ids prunes dead T1 and adds T3.
+        {
+            let _lock = ExternalWindowLock::acquire(&home, Duration::from_secs(2))
+                .await
+                .unwrap();
+            upsert_external_window_targets(
+                &home,
+                secret_ws,
+                None,
+                &["T2".to_string(), "T3".to_string()],
+                &["T3".to_string()],
+            )
+            .unwrap();
+        }
+        let updated = read_external_window_entry(&home, secret_ws).unwrap();
+        assert_eq!(updated.window_id, Some(7));
+        assert_eq!(updated.target_ids, vec!["T2".to_string(), "T3".to_string()]);
+
+        // Cap at MAX_EXTERNAL_WINDOW_BROWSERS (16).
+        {
+            let _lock = ExternalWindowLock::acquire(&home, Duration::from_secs(2))
+                .await
+                .unwrap();
+            for i in 0..20 {
+                let ws = format!("ws://127.0.0.1:{}/devtools/browser/{i}", 10000 + i);
+                replace_external_window_entry(&home, &ws, Some(i as i64), &[format!("X{i}")])
+                    .unwrap();
+            }
+        }
+        let reg: ExternalWindowRegistry =
+            read_json_optional(&external_windows_path(&home)).unwrap();
+        assert_eq!(reg.browsers.len(), MAX_EXTERNAL_WINDOW_BROWSERS);
+
+        // Pruning last target removes the browser entry completely.
+        let latest_ws = "ws://127.0.0.1:10019/devtools/browser/19";
+        assert!(read_external_window_entry(&home, latest_ws).is_some());
+        prune_external_window_targets(&home, latest_ws, &["X19".to_string()])
+            .await
+            .unwrap();
+        assert!(read_external_window_entry(&home, latest_ws).is_none());
+
+        // Sibling session meta discovery matches ws_url and excludes daemon-owned Chrome.
+        let s1 = SessionId::parse("ext-a").unwrap();
+        let s2 = SessionId::parse("owned-b").unwrap();
+        let make_meta = |ws: &str, owned_chrome_pid: Option<u32>, targets: Vec<&str>| DaemonMeta {
+            pid: 1,
+            binary_version: "0.2.0".to_string(),
+            connection_mode: crate::config::ConnectionMode::DefaultReuse,
+            ws_url: ws.to_string(),
+            owned_targets: targets.into_iter().map(ToString::to_string).collect(),
+            target_id: None,
+            last_url: None,
+            pace: crate::config::PacePreset::Natural,
+            explicit_pace: None,
+            seed: 1,
+            owned_chrome_pid,
+            isolated_dir: None,
+            window_id: Some(9),
+            preset_name: None,
+            preset_path: None,
+            preset_binding: None,
+            handoff_pending: None,
+            exploring: false,
+        };
+        write_meta(&home, &s1, &make_meta(secret_ws, None, vec!["S1", "S2"])).unwrap();
+        write_meta(&home, &s2, &make_meta(secret_ws, Some(999), vec!["O1"])).unwrap();
+        assert_eq!(
+            collect_sibling_session_targets(&home, secret_ws),
+            vec!["S1".to_string(), "S2".to_string()]
+        );
 
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -436,6 +436,18 @@ async fn test_typed_wrappers_and_create_target_new_window() {
     let server = MockCdpServer::start(Duration::ZERO, |call| match call.method.as_str() {
         "Target.createTarget" => Ok(json!({ "targetId": "new-target-1" })),
         "Target.closeTarget" => Ok(json!({ "success": true })),
+        "Browser.getWindowForTarget" => {
+            let tid = call
+                .params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match tid {
+                "t1" => Ok(json!({ "windowId": 7, "bounds": { "windowState": "normal" } })),
+                "missing-method" => Err((-32601, "Method not found".to_string())),
+                _ => Err((-32000, "Browser window not found".to_string())),
+            }
+        }
         "Target.getTargets" => Ok(json!({
             "targetInfos": [{
                 "targetId": "t1",
@@ -512,6 +524,33 @@ async fn test_typed_wrappers_and_create_target_new_window() {
     client.input_insert_text(sid, "你好").await.unwrap();
     client.browser_close().await.unwrap();
 
+    assert_eq!(
+        client
+            .create_target_with_options("about:blank", false, true)
+            .await
+            .unwrap(),
+        "new-target-1"
+    );
+    assert_eq!(
+        client
+            .create_target_with_options("about:blank", true, true)
+            .await
+            .unwrap(),
+        "new-target-1"
+    );
+    assert_eq!(
+        client.browser_get_window_for_target("t1").await.unwrap(),
+        Some(7)
+    );
+    assert_eq!(
+        client
+            .browser_get_window_for_target("missing-method")
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(client.browser_get_window_for_target("gone").await.is_err());
+
     let calls = server.calls().await;
     assert_eq!(calls[0].method, "Target.createTarget");
     assert_eq!(calls[0].params.get("newWindow"), Some(&json!(true)));
@@ -519,6 +558,26 @@ async fn test_typed_wrappers_and_create_target_new_window() {
     assert_eq!(calls[1].params.get("newWindow"), Some(&json!(false)));
     assert!(calls.iter().all(|c| !c.method.starts_with("Runtime.")
         && c.method != "Page.addScriptToEvaluateOnNewDocument"));
+    let bg_call = calls.iter().find(|c| {
+        c.method == "Target.createTarget"
+            && c.params.get("newWindow") == Some(&json!(false))
+            && c.params.get("background") == Some(&json!(true))
+    });
+    assert!(
+        bg_call.is_some(),
+        "expected background: true when newWindow: false"
+    );
+    let new_win_bg_call = calls
+        .iter()
+        .rev()
+        .find(|c| {
+            c.method == "Target.createTarget" && c.params.get("newWindow") == Some(&json!(true))
+        })
+        .unwrap();
+    assert!(
+        new_win_bg_call.params.get("background").is_none(),
+        "must never send background: true alongside newWindow: true: {new_win_bg_call:?}"
+    );
 }
 
 #[tokio::test]
@@ -696,5 +755,70 @@ async fn test_cdp_input_driver_recovers_stalled_wheel_via_bring_to_front() {
             "Page.bringToFront",
             "Input.dispatchMouseEvent",
         ]
+    );
+}
+
+#[tokio::test]
+async fn test_cdp_input_driver_wakes_at_most_once_per_instance() {
+    use manual_browser::human::{CdpInputDriver, InputDriver};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ws_url = format!("ws://{addr}/devtools/browser/wake-once");
+    let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded_srv = Arc::clone(&recorded);
+
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+            return;
+        };
+        let (mut sink, mut source) = ws_stream.split();
+        while let Some(Ok(Message::Text(text))) = source.next().await {
+            let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let id = req.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+            recorded_srv.lock().await.push(method.to_string());
+            if method == "Input.dispatchMouseEvent" {
+                // Keep stalling even after wake to verify we never call Page.bringToFront twice.
+                continue;
+            }
+            let resp = json!({ "id": id, "result": {} });
+            if sink
+                .send(Message::Text(resp.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let client = CdpClient::connect(&ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let driver =
+        CdpInputDriver::new(client, "sess-1").with_event_timeout(Duration::from_millis(80));
+
+    let err1 = driver.mouse_move(10.0, 20.0).await.unwrap_err();
+    assert_eq!(err1.code, ErrorCode::ConnectTimeout);
+    let err2 = driver
+        .mouse_wheel(10.0, 20.0, 0.0, 100.0)
+        .await
+        .unwrap_err();
+    assert_eq!(err2.code, ErrorCode::ConnectTimeout);
+
+    let methods = recorded.lock().await.clone();
+    let wake_count = methods
+        .iter()
+        .filter(|m| m.as_str() == "Page.bringToFront")
+        .count();
+    assert_eq!(
+        wake_count, 1,
+        "CdpInputDriver must call Page.bringToFront at most once per instance: {methods:?}"
     );
 }

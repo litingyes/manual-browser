@@ -17,7 +17,10 @@ use crate::cdp::{
 };
 use crate::config::{ConnectionMode, PacePreset, SessionId, resolve_home_dir};
 use crate::daemon::ipc::{
-    now_unix_ms, read_meta, remove_meta, screenshots_dir, terminate_pid_gracefully, write_meta,
+    ExternalWindowLock, collect_sibling_session_targets, now_unix_ms,
+    prune_external_window_targets, read_external_window_entry, read_meta, remove_meta,
+    replace_external_window_entry, screenshots_dir, terminate_pid_gracefully,
+    upsert_external_window_targets, write_meta,
 };
 use crate::daemon::protocol::{
     DaemonCommand, DaemonMeta, DaemonStartOpts, GetKind, IpcRequest, IpcResponse, ResponseMeta,
@@ -53,6 +56,9 @@ const NAV_SETTLE_TIMEOUT_INSTANT: Duration = Duration::from_millis(250);
 const WAIT_TEXT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CHROME_CLOSE_GRACE: Duration = Duration::from_secs(2);
 const DEFAULT_SCREENSHOT_TIMEOUT_MS: u64 = 30_000;
+const SCREENSHOT_STALL_PROBE_VIEWPORT: Duration = Duration::from_secs(3);
+const SCREENSHOT_STALL_PROBE_FULL_PAGE: Duration = Duration::from_secs(5);
+const SCREENSHOT_WAKE_SETTLE: Duration = Duration::from_millis(150);
 const DEFAULT_REQ_TIMEOUT_MS: u64 = 30_000;
 const ANNOTATION_BOX_CONCURRENCY: usize = 16;
 const MAX_NOTABLE_SNAPSHOT_LABELS: usize = 20;
@@ -122,7 +128,9 @@ pub struct SessionRuntime {
     ws_url: String,
     owned_chrome_pid: Option<u32>,
     isolated_dir: Option<PathBuf>,
+    dedicated_window_id: Option<i64>,
     owned_targets: Vec<String>,
+    pending_window_prunes: Vec<String>,
     last_url: Option<String>,
     cdp: CdpClient,
     event_rx: broadcast::Receiver<CdpEvent>,
@@ -190,6 +198,7 @@ impl SessionRuntime {
             let (
                 target_id,
                 owned_targets,
+                dedicated_window_id,
                 last_url,
                 explicit_pace,
                 preset_state,
@@ -293,9 +302,32 @@ impl SessionRuntime {
                     pick_retained_target_url(&live_targets, &tid, meta.last_url.as_deref())
                         .map(str::to_string);
 
+                let dedicated_window_id = cdp
+                    .browser_get_window_for_target(&tid)
+                    .await
+                    .ok()
+                    .flatten()
+                    .or(meta.window_id);
+                if let Ok(_lock) = ExternalWindowLock::acquire(&home, Duration::from_secs(2)).await
+                {
+                    let live_page_ids: Vec<String> = live_targets
+                        .iter()
+                        .filter(|t| t.target_type == "page")
+                        .map(|t| t.target_id.clone())
+                        .collect();
+                    let _ = upsert_external_window_targets(
+                        &home,
+                        &ws_url,
+                        dedicated_window_id,
+                        &live_page_ids,
+                        &live_owned,
+                    );
+                }
+
                 (
                     tid,
                     live_owned,
+                    dedicated_window_id,
                     retained_last_url,
                     explicit_pace,
                     preset_state,
@@ -306,15 +338,32 @@ impl SessionRuntime {
                     seed,
                 )
             } else {
-                let tid = if !is_owned_chrome {
-                    // External attach MUST open a dedicated window (`newWindow: true`).
-                    cdp.create_target("about:blank", true).await?
+                let (tid, dedicated_window_id) = if !is_owned_chrome {
+                    let (seed_owned, seed_window_id) = match existing_meta.as_ref() {
+                        Some(m) if m.owned_chrome_pid.is_none() && m.ws_url == ws_url => {
+                            (m.owned_targets.as_slice(), m.window_id)
+                        }
+                        _ => (&[][..], None),
+                    };
+                    create_external_dedicated_tab(
+                        &home,
+                        &ws_url,
+                        &cdp,
+                        seed_owned,
+                        seed_window_id,
+                        false,
+                    )
+                    .await?
                 } else if let Some(initial_page) =
                     live_targets.iter().find(|t| t.target_type == "page")
                 {
-                    initial_page.target_id.clone()
+                    (initial_page.target_id.clone(), None)
                 } else {
-                    cdp.create_target("about:blank", false).await?
+                    (
+                        cdp.create_target_with_options("about:blank", false, true)
+                            .await?,
+                        None,
+                    )
                 };
                 let seed = opts.seed.unwrap_or_else(|| rand::rng().random());
                 let explicit_pace = opts.explicit_pace;
@@ -348,6 +397,7 @@ impl SessionRuntime {
                 (
                     tid.clone(),
                     vec![tid],
+                    dedicated_window_id,
                     Some("about:blank".to_string()),
                     explicit_pace,
                     preset_state,
@@ -365,6 +415,7 @@ impl SessionRuntime {
                 event_rx,
                 frame_tree,
                 owned_targets,
+                dedicated_window_id,
                 last_url,
                 explicit_pace,
                 preset_state,
@@ -382,6 +433,7 @@ impl SessionRuntime {
             event_rx,
             frame_tree,
             owned_targets,
+            dedicated_window_id,
             last_url,
             explicit_pace,
             preset_state,
@@ -413,7 +465,9 @@ impl SessionRuntime {
             ws_url,
             owned_chrome_pid,
             isolated_dir,
+            dedicated_window_id,
             owned_targets,
+            pending_window_prunes: Vec::new(),
             last_url,
             cdp,
             event_rx,
@@ -642,10 +696,14 @@ impl SessionRuntime {
                 timeout_ms,
             } => (self.cmd_wait(ms, text.as_deref(), timeout_ms).await, None),
             DaemonCommand::TabList => (self.cmd_tab_list().await, None),
-            DaemonCommand::TabNew { url } => {
-                (self.cmd_tab_new(url.as_deref(), req_timeout_ms).await, None)
+            DaemonCommand::TabNew { url, focus } => (
+                self.cmd_tab_new(url.as_deref(), focus, req_timeout_ms)
+                    .await,
+                None,
+            ),
+            DaemonCommand::TabUse { target, focus } => {
+                (self.cmd_tab_use(&target, focus).await, None)
             }
-            DaemonCommand::TabUse { target } => (self.cmd_tab_use(&target).await, None),
             DaemonCommand::TabClose { target_id } => (self.cmd_tab_close(target_id).await, None),
             DaemonCommand::Status => (Ok(self.cmd_status()), None),
             DaemonCommand::PresetResume => (self.cmd_preset_resume().await, None),
@@ -686,6 +744,10 @@ impl SessionRuntime {
             }
         };
 
+        if !is_close && !is_shutdown {
+            self.flush_pending_window_prunes().await;
+        }
+
         let meta = self.response_meta(start);
         let response = match result {
             Ok(data) => IpcResponse::ok(req_id, data, meta),
@@ -707,11 +769,13 @@ impl SessionRuntime {
     pub async fn sync_events(&mut self) -> Result<(), AppError> {
         let mut saw_lag = false;
         let mut owned_changed = false;
+        let mut removed_owned: Vec<String> = Vec::new();
 
         loop {
             match self.event_rx.try_recv() {
                 Ok(event) => {
-                    if self.apply_cdp_event(&event) {
+                    if let Some(tid) = self.apply_cdp_event(&event) {
+                        removed_owned.push(tid);
                         owned_changed = true;
                     }
                 }
@@ -726,8 +790,15 @@ impl SessionRuntime {
         if saw_lag {
             if let Ok(targets) = self.cdp.get_targets().await {
                 let before_len = self.owned_targets.len();
-                self.owned_targets
-                    .retain(|tid| targets.iter().any(|t| &t.target_id == tid));
+                let mut kept = Vec::with_capacity(before_len);
+                for tid in std::mem::take(&mut self.owned_targets) {
+                    if targets.iter().any(|t| t.target_id == tid) {
+                        kept.push(tid);
+                    } else {
+                        removed_owned.push(tid);
+                    }
+                }
+                self.owned_targets = kept;
                 if self.owned_targets.len() != before_len {
                     owned_changed = true;
                 }
@@ -736,12 +807,16 @@ impl SessionRuntime {
                         .iter()
                         .any(|t| t.target_id == self.frame_tree.target_id())
                 {
+                    let tid = self.frame_tree.target_id().to_string();
                     let synthetic = CdpEvent {
                         method: "Target.targetDestroyed".to_string(),
                         session_id: None,
-                        params: json!({ "targetId": self.frame_tree.target_id() }),
+                        params: json!({ "targetId": tid }),
                     };
                     self.frame_tree.apply_event(&synthetic);
+                    if !removed_owned.iter().any(|r| r == &tid) {
+                        removed_owned.push(tid);
+                    }
                     owned_changed = true;
                 }
             }
@@ -755,29 +830,55 @@ impl SessionRuntime {
 
         if !self.frame_tree.is_target_gone() {
             if let Err(err) = drain_and_init_child_sessions(&self.cdp, &mut self.frame_tree).await {
-                return Err(self.map_main_session_err(err));
+                let mapped = self.map_main_session_err(err);
+                if !self.is_owned_chrome && !removed_owned.is_empty() {
+                    self.queue_window_prunes(&removed_owned);
+                }
+                self.flush_pending_window_prunes().await;
+                return Err(mapped);
             }
         }
 
         if owned_changed {
             let _ = self.persist_meta();
         }
+        if !self.is_owned_chrome && !removed_owned.is_empty() {
+            self.queue_window_prunes(&removed_owned);
+            self.flush_pending_window_prunes().await;
+        }
         Ok(())
     }
 
-    fn apply_cdp_event(&mut self, event: &CdpEvent) -> bool {
-        let mut owned_changed = false;
+    fn apply_cdp_event(&mut self, event: &CdpEvent) -> Option<String> {
+        let mut removed = None;
         if event.method == "Target.targetDestroyed" {
             if let Some(tid) = event.params.get("targetId").and_then(Value::as_str) {
                 let before = self.owned_targets.len();
                 self.owned_targets.retain(|id| id != tid);
                 if self.owned_targets.len() != before {
-                    owned_changed = true;
+                    removed = Some(tid.to_string());
                 }
             }
         }
         self.frame_tree.apply_event(event);
-        owned_changed
+        removed
+    }
+
+    fn queue_window_prunes(&mut self, ids: &[String]) {
+        for id in ids {
+            if !self.pending_window_prunes.iter().any(|p| p == id) {
+                self.pending_window_prunes.push(id.clone());
+            }
+        }
+    }
+
+    async fn flush_pending_window_prunes(&mut self) {
+        if self.is_owned_chrome || self.pending_window_prunes.is_empty() {
+            self.pending_window_prunes.clear();
+            return;
+        }
+        let ids = std::mem::take(&mut self.pending_window_prunes);
+        let _ = prune_external_window_targets(&self.home, &self.ws_url, &ids).await;
     }
 
     fn validate_session_config(&self, req: &IpcRequest) -> Result<(), AppError> {
@@ -850,7 +951,11 @@ impl SessionRuntime {
             };
             self.frame_tree.apply_event(&synthetic);
             let tid = self.frame_tree.target_id().to_string();
+            let before = self.owned_targets.len();
             self.owned_targets.retain(|id| id != &tid);
+            if !self.is_owned_chrome && self.owned_targets.len() != before {
+                self.queue_window_prunes(&[tid]);
+            }
             let _ = self.persist_meta();
             return self.tab_gone_error();
         }
@@ -859,10 +964,15 @@ impl SessionRuntime {
 
     fn drain_queued_events_nonblocking(&mut self) {
         let mut owned_changed = false;
+        let mut removed = Vec::new();
         while let Ok(event) = self.event_rx.try_recv() {
-            if self.apply_cdp_event(&event) {
+            if let Some(tid) = self.apply_cdp_event(&event) {
+                removed.push(tid);
                 owned_changed = true;
             }
+        }
+        if !self.is_owned_chrome && !removed.is_empty() {
+            self.queue_window_prunes(&removed);
         }
         if owned_changed {
             let _ = self.persist_meta();
@@ -1495,6 +1605,7 @@ impl SessionRuntime {
             seed: self.human.seed(),
             owned_chrome_pid: self.owned_chrome_pid,
             isolated_dir: self.isolated_dir.clone(),
+            window_id: self.dedicated_window_id,
             preset_name: self.preset_state.as_ref().map(|s| s.name().to_string()),
             preset_path: self
                 .preset_state
@@ -2364,22 +2475,74 @@ impl SessionRuntime {
         self.ensure_target_alive()?;
         let main_sid = self.frame_tree.page_session_id().to_string();
         let target_id = self.frame_tree.target_id().to_string();
-        let _ = self.cdp.activate_target(&target_id).await;
 
         let capture_timeout_ms = timeout_ms.unwrap_or(DEFAULT_SCREENSHOT_TIMEOUT_MS).max(1);
         let capture_timeout = Duration::from_millis(capture_timeout_ms);
+        let deadline = tokio::time::Instant::now() + capture_timeout;
+        let stall_probe = if full_page {
+            SCREENSHOT_STALL_PROBE_FULL_PAGE
+        } else {
+            SCREENSHOT_STALL_PROBE_VIEWPORT
+        };
+        let initial_timeout = if capture_timeout > stall_probe {
+            stall_probe
+        } else {
+            (capture_timeout / 2).max(Duration::from_millis(1))
+        };
         let b64 = match self
             .cdp
-            .page_capture_screenshot_with_timeout(&main_sid, "png", full_page, capture_timeout)
+            .page_capture_screenshot_with_timeout(&main_sid, "png", full_page, initial_timeout)
             .await
         {
             Ok(v) => v,
             Err(err) if err.code == ErrorCode::ConnectTimeout => {
-                return Err(AppError::new(
-                    ErrorCode::ConnectTimeout,
-                    format!("timed out after {capture_timeout_ms}ms capturing screenshot"),
-                )
-                .with_hint("Ensure the tab is active or increase --timeout."));
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(AppError::new(
+                        ErrorCode::ConnectTimeout,
+                        format!("timed out after {capture_timeout_ms}ms capturing screenshot"),
+                    )
+                    .with_hint(
+                        "Ensure the Chrome window is visible on the active desktop/Space or increase --timeout.",
+                    ));
+                }
+                // Wake the target at most once when the silent screenshot probe stalls.
+                if let Err(wake_err) = self.cdp.page_bring_to_front(&main_sid).await {
+                    if is_method_not_found(&wake_err) {
+                        let _ = self.cdp.activate_target(&target_id).await;
+                    }
+                }
+                if !is_debug_instant() {
+                    let settle = SCREENSHOT_WAKE_SETTLE.min(remaining);
+                    if !settle.is_zero() {
+                        tokio::time::sleep(settle).await;
+                    }
+                }
+                let retry_timeout = deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .max(Duration::from_millis(1));
+                match self
+                    .cdp
+                    .page_capture_screenshot_with_timeout(
+                        &main_sid,
+                        "png",
+                        full_page,
+                        retry_timeout,
+                    )
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(retry_err) if retry_err.code == ErrorCode::ConnectTimeout => {
+                        return Err(AppError::new(
+                            ErrorCode::ConnectTimeout,
+                            format!("timed out after {capture_timeout_ms}ms capturing screenshot"),
+                        )
+                        .with_hint(
+                            "Ensure the Chrome window is visible on the active desktop/Space or increase --timeout.",
+                        ));
+                    }
+                    Err(retry_err) => return Err(self.map_main_session_err(retry_err)),
+                }
             }
             Err(err) => return Err(self.map_main_session_err(err)),
         };
@@ -3047,6 +3210,7 @@ impl SessionRuntime {
         let all = self.cdp.get_targets().await?;
         let mut live = Vec::new();
         let mut kept_ids = Vec::new();
+        let mut removed_ids = Vec::new();
         for tid in &self.owned_targets {
             if let Some(info) = all
                 .iter()
@@ -3054,11 +3218,16 @@ impl SessionRuntime {
             {
                 live.push(info.clone());
                 kept_ids.push(tid.clone());
+            } else {
+                removed_ids.push(tid.clone());
             }
         }
         if kept_ids.len() != self.owned_targets.len() {
             self.owned_targets = kept_ids;
             let _ = self.persist_meta();
+            if !self.is_owned_chrome {
+                let _ = prune_external_window_targets(&self.home, &self.ws_url, &removed_ids).await;
+            }
         }
         Ok(live)
     }
@@ -3090,9 +3259,12 @@ impl SessionRuntime {
         &mut self,
         target_id: &str,
         last_url: Option<String>,
+        focus: bool,
     ) -> Result<(), AppError> {
         let new_tree = attach_and_init_page(&self.cdp, target_id).await?;
-        let _ = self.cdp.activate_target(target_id).await;
+        if focus {
+            let _ = self.cdp.activate_target(target_id).await;
+        }
         if !self.frame_tree.is_target_gone() && self.frame_tree.target_id() != target_id {
             let old_sid = self.frame_tree.page_session_id().to_string();
             let _ = self
@@ -3115,6 +3287,7 @@ impl SessionRuntime {
     async fn cmd_tab_new(
         &mut self,
         url: Option<&str>,
+        focus: bool,
         req_timeout_ms: u64,
     ) -> Result<Value, AppError> {
         let initial_dest = url.filter(|u| !u.is_empty() && *u != "about:blank");
@@ -3129,13 +3302,31 @@ impl SessionRuntime {
             self.check_budget_no_sleep(req_timeout_ms).await?;
         }
 
-        let new_window = !self.is_owned_chrome;
-        let target_id = self.cdp.create_target("about:blank", new_window).await?;
+        let (target_id, window_id) = if !self.is_owned_chrome {
+            create_external_dedicated_tab(
+                &self.home,
+                &self.ws_url,
+                &self.cdp,
+                &self.owned_targets,
+                self.dedicated_window_id,
+                focus,
+            )
+            .await?
+        } else {
+            let tid = self
+                .cdp
+                .create_target_with_options("about:blank", false, !focus)
+                .await?;
+            (tid, None)
+        };
+        if !self.is_owned_chrome {
+            self.dedicated_window_id = window_id;
+        }
         if !self.owned_targets.contains(&target_id) {
             self.owned_targets.push(target_id.clone());
         }
 
-        self.switch_frame_tree(&target_id, Some("about:blank".to_string()))
+        self.switch_frame_tree(&target_id, Some("about:blank".to_string()), focus)
             .await?;
 
         if let Some(dest) = initial_dest {
@@ -3153,7 +3344,7 @@ impl SessionRuntime {
         }))
     }
 
-    async fn cmd_tab_use(&mut self, target: &str) -> Result<Value, AppError> {
+    async fn cmd_tab_use(&mut self, target: &str, focus: bool) -> Result<Value, AppError> {
         let live = self.live_owned_targets().await?;
         let chosen = live
             .iter()
@@ -3172,7 +3363,9 @@ impl SessionRuntime {
             })?;
 
         if chosen.target_id == self.frame_tree.target_id() && !self.frame_tree.is_target_gone() {
-            let _ = self.cdp.activate_target(&chosen.target_id).await;
+            if focus {
+                let _ = self.cdp.activate_target(&chosen.target_id).await;
+            }
             return Ok(json!({
                 "target_id": chosen.target_id,
                 "url": chosen.url,
@@ -3180,7 +3373,7 @@ impl SessionRuntime {
             }));
         }
 
-        self.switch_frame_tree(&chosen.target_id, Some(chosen.url.clone()))
+        self.switch_frame_tree(&chosen.target_id, Some(chosen.url.clone()), focus)
             .await?;
 
         Ok(json!({
@@ -3229,6 +3422,11 @@ impl SessionRuntime {
             self.snapshot_store.reset_on_navigation();
         }
         let _ = self.persist_meta();
+        if !self.is_owned_chrome {
+            let _ =
+                prune_external_window_targets(&self.home, &self.ws_url, std::slice::from_ref(&tid))
+                    .await;
+        }
 
         Ok(json!({ "closed": tid }))
     }
@@ -3555,6 +3753,7 @@ impl SessionRuntime {
             "connection_mode": self.connection_mode,
             "owned_chrome": self.is_owned_chrome,
             "owned_chrome_pid": self.owned_chrome_pid,
+            "window_id": self.dedicated_window_id,
             "owned_targets": self.owned_targets,
             "target_id": active_tid,
             "target_gone": self.frame_tree.is_target_gone(),
@@ -3585,15 +3784,152 @@ impl SessionRuntime {
             }
         } else if !keep_tab {
             let targets = self.owned_targets.clone();
-            for tid in targets {
+            for tid in &targets {
                 let _ = self
                     .cdp
-                    .close_target_with_timeout(&tid, Duration::from_secs(3))
+                    .close_target_with_timeout(tid, Duration::from_secs(3))
                     .await;
             }
+            let _ = prune_external_window_targets(&self.home, &self.ws_url, &targets).await;
         }
         remove_meta(&self.home, &self.session);
     }
+}
+
+/// Allocates an owned page target inside the single shared dedicated window for an external
+/// Chrome instance, falling back to creating one dedicated window when none is live.
+async fn create_external_dedicated_tab(
+    home: &Path,
+    ws_url: &str,
+    cdp: &CdpClient,
+    local_owned_targets: &[String],
+    preferred_window_id: Option<i64>,
+    focus: bool,
+) -> Result<(String, Option<i64>), AppError> {
+    let _lock = ExternalWindowLock::acquire(home, Duration::from_secs(5)).await?;
+
+    let live_targets = cdp.get_targets().await.unwrap_or_default();
+    let live_page_ids: Vec<String> = live_targets
+        .iter()
+        .filter(|t| t.target_type == "page")
+        .map(|t| t.target_id.clone())
+        .collect();
+    let live_page_set: HashSet<&str> = live_page_ids.iter().map(String::as_str).collect();
+
+    let registry_entry = read_external_window_entry(home, ws_url);
+    let sibling_targets = collect_sibling_session_targets(home, ws_url);
+
+    let mut candidates: Vec<String> = Vec::new();
+    for source in [
+        local_owned_targets,
+        registry_entry
+            .as_ref()
+            .map(|e| e.target_ids.as_slice())
+            .unwrap_or(&[]),
+        sibling_targets.as_slice(),
+    ] {
+        for tid in source {
+            if live_page_set.contains(tid.as_str())
+                && !candidates.iter().any(|existing| existing == tid)
+            {
+                candidates.push(tid.clone());
+            }
+        }
+    }
+
+    let target_window = preferred_window_id.or_else(|| registry_entry.and_then(|e| e.window_id));
+    let mut verified_anchor: Option<(String, i64)> = None;
+    let mut first_verified_anchor: Option<(String, i64)> = None;
+    let mut fallback_untyped_anchor: Option<String> = None;
+
+    for cand in &candidates {
+        match cdp.browser_get_window_for_target(cand).await {
+            Ok(Some(wid)) => {
+                if target_window == Some(wid) {
+                    verified_anchor = Some((cand.clone(), wid));
+                    break;
+                }
+                if first_verified_anchor.is_none() {
+                    first_verified_anchor = Some((cand.clone(), wid));
+                }
+            }
+            Ok(None) => {
+                if fallback_untyped_anchor.is_none() {
+                    fallback_untyped_anchor = Some(cand.clone());
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+
+    let record_in_window = |wid: Option<i64>, new_tid: &str| {
+        let mut live_plus_new = live_page_ids.clone();
+        if !live_plus_new.iter().any(|id| id == new_tid) {
+            live_plus_new.push(new_tid.to_string());
+        }
+        let _ = upsert_external_window_targets(
+            home,
+            ws_url,
+            wid,
+            &live_plus_new,
+            &[new_tid.to_string()],
+        );
+    };
+
+    if let Some((anchor_tid, mb_wid)) = verified_anchor.or(first_verified_anchor) {
+        let tid = cdp
+            .create_target_with_options("about:blank", false, !focus)
+            .await?;
+        match cdp.browser_get_window_for_target(&tid).await {
+            Ok(Some(wid)) if wid == mb_wid => {
+                record_in_window(Some(mb_wid), &tid);
+                return Ok((tid, Some(mb_wid)));
+            }
+            Ok(Some(_other_wid)) => {
+                // Chrome placed the tab in a foreign/personal window; remove it, focus the
+                // dedicated window's anchor once, and retry in-window tab creation.
+                let _ = cdp.close_target(&tid).await;
+                let _ = cdp.activate_target(&anchor_tid).await;
+                let retry_tid = cdp
+                    .create_target_with_options("about:blank", false, !focus)
+                    .await?;
+                match cdp.browser_get_window_for_target(&retry_tid).await {
+                    Ok(Some(wid)) if wid == mb_wid => {
+                        record_in_window(Some(mb_wid), &retry_tid);
+                        return Ok((retry_tid, Some(mb_wid)));
+                    }
+                    Ok(None) => {
+                        record_in_window(Some(mb_wid), &retry_tid);
+                        return Ok((retry_tid, Some(mb_wid)));
+                    }
+                    Ok(Some(_)) | Err(_) => {
+                        let _ = cdp.close_target(&retry_tid).await;
+                    }
+                }
+            }
+            Ok(None) => {
+                record_in_window(Some(mb_wid), &tid);
+                return Ok((tid, Some(mb_wid)));
+            }
+            Err(_) => {
+                let _ = cdp.close_target(&tid).await;
+            }
+        }
+    } else if fallback_untyped_anchor.is_some() {
+        let tid = cdp
+            .create_target_with_options("about:blank", false, !focus)
+            .await?;
+        record_in_window(preferred_window_id, &tid);
+        return Ok((tid, preferred_window_id));
+    }
+
+    // No live dedicated window exists (or verified retry failed): create one dedicated window.
+    let tid = cdp
+        .create_target_with_options("about:blank", true, false)
+        .await?;
+    let wid = cdp.browser_get_window_for_target(&tid).await.ok().flatten();
+    let _ = replace_external_window_entry(home, ws_url, wid, std::slice::from_ref(&tid));
+    Ok((tid, wid))
 }
 
 async fn resolve_connection(
@@ -3954,9 +4290,13 @@ mod tests {
         let blocked = [
             DaemonCommand::TabUse {
                 target: "0".to_string(),
+                focus: false,
             },
             DaemonCommand::TabClose { target_id: None },
-            DaemonCommand::TabNew { url: None },
+            DaemonCommand::TabNew {
+                url: None,
+                focus: false,
+            },
             DaemonCommand::ExploreStart { fresh: false },
             DaemonCommand::ExploreStop,
             DaemonCommand::Wait {

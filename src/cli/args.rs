@@ -315,15 +315,21 @@ pub struct WaitArgs {
 pub enum TabCommand {
     /// List live tabs owned by this session.
     List,
-    /// Open a new owned tab (and dedicated window when attached to external Chrome).
+    /// Open a new owned tab in the dedicated manual-browser window (background by default).
     New {
         /// Optional initial URL to load.
         url: Option<String>,
+        /// Bring the newly created tab/window to the foreground.
+        #[arg(long)]
+        focus: bool,
     },
-    /// Switch the pinned tab to an owned `targetId` or numeric index.
+    /// Switch the pinned tab to an owned `targetId` or numeric index (without stealing focus unless `--focus` is set).
     Use {
         /// Owned target ID or index from `tab list`.
         target: String,
+        /// Bring the target tab/window to the foreground.
+        #[arg(long)]
+        focus: bool,
     },
     /// Close an owned tab (defaults to the active pinned tab).
     Close {
@@ -803,9 +809,13 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
         },
         Commands::Tab { action } => match action {
             TabCommand::List => DaemonCommand::TabList,
-            TabCommand::New { url } => DaemonCommand::TabNew { url: url.clone() },
-            TabCommand::Use { target } => DaemonCommand::TabUse {
+            TabCommand::New { url, focus } => DaemonCommand::TabNew {
+                url: url.clone(),
+                focus: *focus,
+            },
+            TabCommand::Use { target, focus } => DaemonCommand::TabUse {
                 target: target.clone(),
+                focus: *focus,
             },
             TabCommand::Close { target_id } => DaemonCommand::TabClose {
                 target_id: target_id.clone(),
@@ -1007,7 +1017,15 @@ mod tests {
             &["manual-browser", "wait", "250"],
             &["manual-browser", "tab", "list"],
             &["manual-browser", "tab", "new", "https://example.com"],
+            &[
+                "manual-browser",
+                "tab",
+                "new",
+                "https://example.com",
+                "--focus",
+            ],
             &["manual-browser", "tab", "use", "0"],
+            &["manual-browser", "tab", "use", "0", "--focus"],
             &["manual-browser", "tab", "close"],
             &["manual-browser", "status"],
             &["manual-browser", "close", "--keep-tab"],

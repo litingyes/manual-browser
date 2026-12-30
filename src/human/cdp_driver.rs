@@ -1,4 +1,6 @@
 use std::ffi::OsStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,6 +21,7 @@ pub struct CdpInputDriver {
     client: CdpClient,
     page_session_id: String,
     event_timeout: Duration,
+    wake_attempted: Arc<AtomicBool>,
 }
 
 impl CdpInputDriver {
@@ -28,6 +31,7 @@ impl CdpInputDriver {
             client,
             page_session_id: page_session_id.into(),
             event_timeout: DEFAULT_MOUSE_EVENT_TIMEOUT,
+            wake_attempted: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -58,6 +62,18 @@ impl CdpInputDriver {
         match first {
             Ok(()) => Ok(()),
             Err(err) if err.code == ErrorCode::ConnectTimeout => {
+                // Attempt Page.bringToFront at most once per command/driver instance.
+                if self.wake_attempted.swap(true, Ordering::AcqRel) {
+                    return Err(AppError::new(
+                        ErrorCode::ConnectTimeout,
+                        format!(
+                            "timed out dispatching {event_type} input: Chrome window may be minimized, hidden, or occluded on another Space"
+                        ),
+                    )
+                    .with_hint(
+                        "Bring the Chrome window onto the active desktop/Space and retry.",
+                    ));
+                }
                 // On macOS, minimized/hidden Chrome windows suspend BeginMainFrame and stall
                 // mouseMoved/mouseWheel indefinitely; wake the target and retry once.
                 let _ = self.client.page_bring_to_front(&self.page_session_id).await;

@@ -69,17 +69,21 @@ impl Drop for EnvGuard {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct MockTarget {
     target_id: String,
     url: String,
     title: String,
+    window_id: i64,
 }
 
 struct MockState {
     methods: Vec<(Option<String>, String, Value)>,
     targets: Vec<MockTarget>,
     next_owned_num: usize,
+    next_window_id: i64,
+    last_active_window_id: i64,
+    stall_screenshot_until_wake: bool,
     nav_url: String,
     nav_title: String,
     input_value: String,
@@ -100,14 +104,19 @@ impl MockState {
                     target_id: "personal-1".to_string(),
                     url: "https://mail.example.com".to_string(),
                     title: "Personal Mail".to_string(),
+                    window_id: 1,
                 },
                 MockTarget {
                     target_id: "personal-2".to_string(),
                     url: "https://bank.example.com".to_string(),
                     title: "Personal Bank".to_string(),
+                    window_id: 1,
                 },
             ],
             next_owned_num: 1,
+            next_window_id: 2,
+            last_active_window_id: 1,
+            stall_screenshot_until_wake: false,
             nav_url: "about:blank".to_string(),
             nav_title: "Blank".to_string(),
             input_value: "initial".to_string(),
@@ -168,6 +177,20 @@ impl MockCdpServer {
                                 let session_id = req.get("sessionId").and_then(Value::as_str).map(ToString::to_string);
                                 let method = req.get("method").and_then(Value::as_str).unwrap_or("").to_string();
                                 let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+                                let stall_shot = {
+                                    let mut st = conn_state.lock().unwrap();
+                                    if method == "Page.captureScreenshot" && st.stall_screenshot_until_wake {
+                                        st.methods.push((session_id.clone(), method.clone(), params.clone()));
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if stall_shot {
+                                    // Drop reply to simulate a stalled compositor on a hidden/occluded tab.
+                                    continue;
+                                }
 
                                 let (resp_payload, extra_events) = handle_cdp_call(&conn_state, session_id.clone(), &method, &params);
                                 if method == "Target.attachToTarget" {
@@ -278,12 +301,61 @@ fn handle_cdp_call(
                 .and_then(Value::as_str)
                 .unwrap_or("about:blank")
                 .to_string();
+            let new_window = params
+                .get("newWindow")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let background = params
+                .get("background")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let window_id = if new_window {
+                let wid = st.next_window_id;
+                st.next_window_id += 1;
+                st.last_active_window_id = wid;
+                wid
+            } else {
+                let wid = st.last_active_window_id;
+                if !background {
+                    st.last_active_window_id = wid;
+                }
+                wid
+            };
             st.targets.push(MockTarget {
                 target_id: tid.clone(),
                 url,
                 title: "New Tab".to_string(),
+                window_id,
             });
             json!({ "targetId": tid })
+        }
+        "Target.activateTarget" => {
+            let tid = params.get("targetId").and_then(Value::as_str).unwrap_or("");
+            if let Some(target) = st.targets.iter().find(|t| t.target_id == tid) {
+                st.last_active_window_id = target.window_id;
+            }
+            json!({})
+        }
+        "Page.bringToFront" => {
+            st.stall_screenshot_until_wake = false;
+            json!({})
+        }
+        "Browser.getWindowForTarget" => {
+            let tid = params.get("targetId").and_then(Value::as_str).unwrap_or("");
+            if let Some(target) = st.targets.iter().find(|t| t.target_id == tid) {
+                json!({
+                    "windowId": target.window_id,
+                    "bounds": { "windowState": "normal" },
+                })
+            } else {
+                return (
+                    Err(json!({
+                        "code": -32000,
+                        "message": "Browser window not found",
+                    })),
+                    events,
+                );
+            }
         }
         "Target.closeTarget" => {
             let tid = params.get("targetId").and_then(Value::as_str).unwrap_or("");
@@ -923,6 +995,7 @@ async fn test_daemon_owned_tabs_only_and_tab_gone() {
     // Personal tab ID must be rejected with TabNotOwned.
     let hijack_resp = send(DaemonCommand::TabUse {
         target: "personal-1".to_string(),
+        focus: false,
     })
     .await;
     assert!(!hijack_resp.ok);
@@ -947,6 +1020,7 @@ async fn test_daemon_owned_tabs_only_and_tab_gone() {
     // Recovery via TabNew must work cleanly.
     let new_tab = send(DaemonCommand::TabNew {
         url: Some("https://example.com/recovered".to_string()),
+        focus: false,
     })
     .await;
     assert!(new_tab.ok, "tab new recovery failed: {:?}", new_tab.error);
@@ -1290,6 +1364,7 @@ async fn test_detached_main_session_maps_to_tab_gone_and_recovery_works() {
     assert!(send(DaemonCommand::Status).await.ok);
     let tab2 = send(DaemonCommand::TabNew {
         url: Some("https://example.com/2".to_string()),
+        focus: false,
     })
     .await;
     assert!(tab2.ok, "tab new failed: {:?}", tab2.error);
@@ -1322,7 +1397,11 @@ async fn test_detached_main_session_maps_to_tab_gone_and_recovery_works() {
     assert!(!attr_resp.ok);
     assert_eq!(attr_resp.error.unwrap().code, ErrorCode::TabGone);
 
-    let tab3 = send(DaemonCommand::TabNew { url: None }).await;
+    let tab3 = send(DaemonCommand::TabNew {
+        url: None,
+        focus: false,
+    })
+    .await;
     assert!(tab3.ok);
     mock.state
         .lock()
@@ -1360,7 +1439,10 @@ async fn test_tab_new_detaches_previous_page_session() {
     let new_tab = send_once(
         &env.home_dir,
         &session,
-        &IpcRequest::new(DaemonCommand::TabNew { url: None }),
+        &IpcRequest::new(DaemonCommand::TabNew {
+            url: None,
+            focus: false,
+        }),
         Duration::from_secs(5),
     )
     .await
@@ -1716,6 +1798,477 @@ async fn test_screenshot_annotate_presnapshot_and_scrolled_wide_full_page() {
         &rgba[idx..idx + 4],
         &[255, 255, 255, 255],
         "expected full-page annotation border painted at physical (40, 100)"
+    );
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn test_dedicated_window_reuse_on_tab_new_zero_focus_steal() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("winreuse", true);
+    let mock = MockCdpServer::start().await;
+    let session = SessionId::parse("winreuse").unwrap();
+    let opts = default_start_opts(session.clone(), &mock.ws_url, PacePreset::Natural);
+
+    let daemon_handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    let tab2 = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::TabNew {
+            url: None,
+            focus: false,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(tab2.ok, "tab new failed: {:?}", tab2.error);
+    let tab2_id = tab2.data.unwrap()["target_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let status = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Status),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status.data.unwrap()["window_id"], json!(2));
+
+    let targets_in_win2: Vec<String> = mock
+        .state
+        .lock()
+        .unwrap()
+        .targets
+        .iter()
+        .filter(|t| t.window_id == 2)
+        .map(|t| t.target_id.clone())
+        .collect();
+    assert!(targets_in_win2.contains(&"owned-1".to_string()));
+    assert!(targets_in_win2.contains(&tab2_id));
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+
+    let recorded = mock.recorded_methods();
+    let creates: Vec<&Value> = recorded
+        .iter()
+        .filter(|(_, m, _)| m == "Target.createTarget")
+        .map(|(_, _, p)| p)
+        .collect();
+    assert_eq!(creates.len(), 2, "expected 2 creates: {creates:?}");
+    assert_eq!(creates[0].get("newWindow"), Some(&json!(true)));
+    assert!(creates[0].get("background").is_none());
+    assert_eq!(creates[1].get("newWindow"), Some(&json!(false)));
+    assert_eq!(creates[1].get("background"), Some(&json!(true)));
+    assert!(
+        !recorded
+            .iter()
+            .any(|(_, m, _)| m == "Target.activateTarget" || m == "Page.bringToFront"),
+        "dedicated window reuse must not steal focus when window 2 is active: {recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_tab_new_protects_personal_window_and_retries_in_dedicated_window() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("winprotect", true);
+    let mock = MockCdpServer::start().await;
+    let session = SessionId::parse("winprotect").unwrap();
+    let opts = default_start_opts(session.clone(), &mock.ws_url, PacePreset::Natural);
+
+    let daemon_handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    // Simulate user clicking back into personal Chrome window 1.
+    mock.state.lock().unwrap().last_active_window_id = 1;
+
+    let tab2 = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::TabNew {
+            url: None,
+            focus: false,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(tab2.ok, "tab new failed: {:?}", tab2.error);
+    let tab2_id = tab2.data.unwrap()["target_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let st_targets = mock.state.lock().unwrap().targets.clone();
+    let personal_win_targets: Vec<String> = st_targets
+        .iter()
+        .filter(|t| t.window_id == 1)
+        .map(|t| t.target_id.clone())
+        .collect();
+    assert_eq!(
+        personal_win_targets,
+        vec!["personal-1".to_string(), "personal-2".to_string()],
+        "personal window 1 must have zero leftover manual-browser tabs"
+    );
+    assert!(
+        st_targets
+            .iter()
+            .any(|t| t.target_id == tab2_id && t.window_id == 2),
+        "retried tab must land in dedicated window 2: {st_targets:?}"
+    );
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+
+    let recorded = mock.recorded_methods();
+    assert!(
+        recorded.iter().any(|(_, m, p)| {
+            m == "Target.closeTarget" && p.get("targetId") == Some(&json!("owned-2"))
+        }),
+        "stray tab in personal window must be closed: {recorded:?}"
+    );
+    let activate_count = recorded
+        .iter()
+        .filter(|(_, m, p)| {
+            m == "Target.activateTarget" && p.get("targetId") == Some(&json!("owned-1"))
+        })
+        .count();
+    assert_eq!(
+        activate_count, 1,
+        "must activate dedicated window anchor once to redirect Chrome: {recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_cross_session_dedicated_window_sharing_and_keep_tab_reuse() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("winshare", true);
+    let mock = MockCdpServer::start().await;
+
+    let session_a = SessionId::parse("sess-a").unwrap();
+    let opts_a = default_start_opts(session_a.clone(), &mock.ws_url, PacePreset::Natural);
+    let daemon_a = tokio::spawn(run_daemon(opts_a));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session_a,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    let session_b = SessionId::parse("sess-b").unwrap();
+    let opts_b = default_start_opts(session_b.clone(), &mock.ws_url, PacePreset::Natural);
+    let daemon_b = tokio::spawn(run_daemon(opts_b));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session_b,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    // Session B must share window 2 while keeping strict owned_targets isolation.
+    let list_a = send_once(
+        &env.home_dir,
+        &session_a,
+        &IpcRequest::new(DaemonCommand::TabList),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    let list_b = send_once(
+        &env.home_dir,
+        &session_b,
+        &IpcRequest::new(DaemonCommand::TabList),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list_a.data.unwrap()["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(list_b.data.unwrap()["tabs"].as_array().unwrap().len(), 1);
+
+    let hijack = send_once(
+        &env.home_dir,
+        &session_b,
+        &IpcRequest::new(DaemonCommand::TabUse {
+            target: "owned-1".to_string(),
+            focus: false,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(!hijack.ok);
+    assert_eq!(hijack.error.unwrap().code, ErrorCode::TabNotOwned);
+
+    // Close session A with --keep-tab so window 2 stays alive via registry.
+    let close_a = send_once(
+        &env.home_dir,
+        &session_a,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: true }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_a.ok);
+    daemon_a.await.unwrap().unwrap();
+
+    let close_b = send_once(
+        &env.home_dir,
+        &session_b,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_b.ok);
+    daemon_b.await.unwrap().unwrap();
+
+    // Start session C after session A exited with --keep-tab: must still reuse window 2!
+    let session_c = SessionId::parse("sess-c").unwrap();
+    let opts_c = default_start_opts(session_c.clone(), &mock.ws_url, PacePreset::Natural);
+    let daemon_c = tokio::spawn(run_daemon(opts_c));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session_c,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    let status_c = send_once(
+        &env.home_dir,
+        &session_c,
+        &IpcRequest::new(DaemonCommand::Status),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status_c.data.unwrap()["window_id"], json!(2));
+
+    let close_c = send_once(
+        &env.home_dir,
+        &session_c,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_c.ok);
+    daemon_c.await.unwrap().unwrap();
+
+    let new_win_count = mock
+        .recorded_methods()
+        .iter()
+        .filter(|(_, m, p)| m == "Target.createTarget" && p.get("newWindow") == Some(&json!(true)))
+        .count();
+    assert_eq!(
+        new_win_count, 1,
+        "all sessions and --keep-tab restarts must share a single dedicated window"
+    );
+}
+
+#[tokio::test]
+async fn test_tab_use_focus_opt_in() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("tabfocus", true);
+    let mock = MockCdpServer::start().await;
+    let session = SessionId::parse("tabfocus").unwrap();
+    let opts = default_start_opts(session.clone(), &mock.ws_url, PacePreset::Natural);
+
+    let daemon_handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    let tab2 = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::TabNew {
+            url: None,
+            focus: false,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(tab2.ok);
+
+    let use_bg = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::TabUse {
+            target: "owned-1".to_string(),
+            focus: false,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(use_bg.ok);
+    assert!(
+        !mock
+            .recorded_methods()
+            .iter()
+            .any(|(_, m, _)| m == "Target.activateTarget"),
+        "tab use without --focus must not call Target.activateTarget"
+    );
+
+    let use_fg = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::TabUse {
+            target: "owned-1".to_string(),
+            focus: true,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(use_fg.ok);
+
+    let close_resp = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Close { keep_tab: false }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(close_resp.ok);
+    daemon_handle.await.unwrap().unwrap();
+
+    let recorded = mock.recorded_methods();
+    let activates: Vec<&Value> = recorded
+        .iter()
+        .filter(|(_, m, _)| m == "Target.activateTarget")
+        .map(|(_, _, p)| p)
+        .collect();
+    assert_eq!(activates.len(), 1);
+    assert_eq!(activates[0].get("targetId"), Some(&json!("owned-1")));
+}
+
+#[tokio::test]
+async fn test_screenshot_silent_first_and_stall_recovery_once() {
+    let _env_guard = ENV_LOCK.lock().await;
+    let env = EnvGuard::new("shotwake", true);
+    let mock = MockCdpServer::start().await;
+    let session = SessionId::parse("shotwake").unwrap();
+    let opts = default_start_opts(session.clone(), &mock.ws_url, PacePreset::Natural);
+
+    let daemon_handle = tokio::spawn(run_daemon(opts));
+    wait_for_daemon_ready(
+        &env.home_dir,
+        &session,
+        IpcRequest::new(DaemonCommand::Status),
+    )
+    .await;
+
+    // 1. Awake tab: screenshot must succeed with ZERO activateTarget / bringToFront calls.
+    let awake_shot = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Screenshot {
+            path: Some(env.home_dir.join("awake.png")),
+            full_page: false,
+            annotate: false,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(
+        awake_shot.ok,
+        "awake screenshot failed: {:?}",
+        awake_shot.error
+    );
+    assert!(
+        !mock
+            .recorded_methods()
+            .iter()
+            .any(|(_, m, _)| m == "Target.activateTarget" || m == "Page.bringToFront"),
+        "awake screenshot must not steal focus"
+    );
+
+    // 2. Stalled tab with short timeout: probe times out, wakes ONCE via Page.bringToFront, retries and succeeds.
+    mock.state.lock().unwrap().stall_screenshot_until_wake = true;
+    let mark = mock.recorded_methods().len();
+    let mut req = IpcRequest::new(DaemonCommand::Screenshot {
+        path: Some(env.home_dir.join("woken.png")),
+        full_page: false,
+        annotate: false,
+    });
+    req.timeout_ms = Some(600);
+    let woken_shot = send_once(&env.home_dir, &session, &req, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(
+        woken_shot.ok,
+        "stalled screenshot failed to wake: {:?}",
+        woken_shot.error
+    );
+
+    let after: Vec<String> = mock.recorded_methods()[mark..]
+        .iter()
+        .map(|(_, m, _)| m.clone())
+        .collect();
+    assert_eq!(
+        after
+            .iter()
+            .filter(|m| m.as_str() == "Page.bringToFront")
+            .count(),
+        1,
+        "stalled screenshot must call Page.bringToFront exactly once: {after:?}"
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|m| m.as_str() == "Page.captureScreenshot")
+            .count(),
+        2,
+        "stalled screenshot must probe once then retry once: {after:?}"
     );
 
     let close_resp = send_once(
