@@ -82,7 +82,7 @@ pub enum LedgerCheckOutcome {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PersistedLedger {
     schema_version: u32,
@@ -113,19 +113,58 @@ impl PresetLedger {
     /// When `persist_windows` is `false` or `mode` is [`ConnectionMode::Isolated`],
     /// state remains purely in-memory with zero filesystem writes.
     pub fn new(home: &Path, preset_name: &str, mode: &ConnectionMode, persist_windows: bool) -> Self {
-        let ledger_path = if persist_windows {
-            LedgerScope::from_connection_mode(home, mode).map(|scope| {
-                home.join("state")
-                    .join("presets")
-                    .join(format!("{preset_name}--{}.json", scope.as_str()))
-            })
-        } else {
-            None
-        };
+        let ledger_path = compute_ledger_path(home, preset_name, mode, persist_windows);
 
         Self {
             ledger_path,
             in_memory: PersistedLedger::default(),
+        }
+    }
+
+    /// Rebinds ledger persistence when `budget.persist_windows` changes without dropping history.
+    pub(crate) fn rebind_persistence(
+        &mut self,
+        home: &Path,
+        preset_name: &str,
+        mode: &ConnectionMode,
+        persist_windows: bool,
+    ) -> Result<(), AppError> {
+        let next_path = compute_ledger_path(home, preset_name, mode, persist_windows);
+        if self.ledger_path == next_path {
+            return Ok(());
+        }
+
+        match (self.ledger_path.clone(), next_path) {
+            (None, None) => Ok(()),
+            (Some(_), None) => {
+                let snapshot = self.with_read_state(|state| Ok(state.clone()))?;
+                self.in_memory = snapshot;
+                self.ledger_path = None;
+                Ok(())
+            }
+            (None, Some(new_path)) => {
+                if self.in_memory.writes.is_empty() && self.in_memory.rules.is_empty() {
+                    self.ledger_path = Some(new_path);
+                    return Ok(());
+                }
+                ensure_ledger_parent_dirs(&new_path)?;
+                let lock_path = ledger_lock_path(&new_path);
+                let merged = with_ledger_lock(&lock_path, false, || {
+                    let disk = read_disk_state_locked(&new_path)?;
+                    let merged = merge_persisted_ledgers(&disk, &self.in_memory);
+                    if merged != disk {
+                        ipc::write_json_atomic(&new_path, &merged)?;
+                    }
+                    Ok(merged)
+                })?;
+                self.in_memory = merged;
+                self.ledger_path = Some(new_path);
+                Ok(())
+            }
+            (Some(_), Some(new_path)) => {
+                self.ledger_path = Some(new_path);
+                Ok(())
+            }
         }
     }
 
@@ -233,6 +272,74 @@ fn normalize_components<'a>(components: impl Iterator<Item = Component<'a>>) -> 
             other => out.push(other.as_os_str()),
         }
     }
+    out
+}
+
+fn compute_ledger_path(
+    home: &Path,
+    preset_name: &str,
+    mode: &ConnectionMode,
+    persist_windows: bool,
+) -> Option<PathBuf> {
+    if persist_windows {
+        LedgerScope::from_connection_mode(home, mode).map(|scope| {
+            home.join("state")
+                .join("presets")
+                .join(format!("{preset_name}--{}.json", scope.as_str()))
+        })
+    } else {
+        None
+    }
+}
+
+fn merge_persisted_ledgers(disk: &PersistedLedger, mem: &PersistedLedger) -> PersistedLedger {
+    let writes = merge_timestamp_lists(&disk.writes, &mem.writes);
+    let mut rules: HashMap<String, Vec<u64>> = HashMap::new();
+    let all_keys: HashSet<&String> = disk.rules.keys().chain(mem.rules.keys()).collect();
+    for key in all_keys {
+        let a = disk.rules.get(key).map(Vec::as_slice).unwrap_or(&[]);
+        let b = mem.rules.get(key).map(Vec::as_slice).unwrap_or(&[]);
+        let merged = merge_timestamp_lists(a, b);
+        if !merged.is_empty() {
+            rules.insert(key.clone(), merged);
+        }
+    }
+    PersistedLedger {
+        schema_version: LEDGER_SCHEMA_VERSION,
+        writes,
+        rules,
+    }
+}
+
+fn merge_timestamp_lists(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let mut sa = a.to_vec();
+    let mut sb = b.to_vec();
+    sa.sort_unstable();
+    sb.sort_unstable();
+
+    let mut out = Vec::with_capacity(sa.len() + sb.len());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < sa.len() && j < sb.len() {
+        match sa[i].cmp(&sb[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(sa[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(sb[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                // Multiset max prevents double-counting across true -> false -> true transitions
+                // while preserving legitimate duplicate timestamps added in memory.
+                out.push(sa[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&sa[i..]);
+    out.extend_from_slice(&sb[j..]);
     out
 }
 

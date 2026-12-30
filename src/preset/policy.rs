@@ -182,17 +182,12 @@ impl PresetSessionState {
         self.handoff_pending.as_ref()
     }
 
-    /// Hot-reloads `preset.toml` if changed on disk while preserving session write counters.
+    /// Hot-reloads `preset.toml` if changed on disk while preserving session and rolling counters.
     pub fn reload_if_changed(&mut self) -> Result<bool, AppError> {
-        let prev_persist = self.handle.compiled().budget.persist_windows;
         let changed = self.handle.reload_if_changed()?;
-        if changed {
-            let next_persist = self.handle.compiled().budget.persist_windows;
-            if next_persist != prev_persist {
-                self.ledger =
-                    PresetLedger::new(&self.home, self.handle.name(), &self.mode, next_persist);
-            }
-        }
+        let persist_windows = self.handle.compiled().budget.persist_windows;
+        self.ledger
+            .rebind_persistence(&self.home, self.handle.name(), &self.mode, persist_windows)?;
         Ok(changed)
     }
 
@@ -381,7 +376,7 @@ impl PresetSessionState {
             }
         }
 
-        // Session caps on matching cooldown rules cannot expire by waiting, so check them first.
+        // Permanent session caps (rule or budget) cannot expire by waiting, so check them before rolling limits.
         for rule in &matched_cooldown_rules {
             if let Some(limit) = rule.max_per_session {
                 let used = self.session_rule_counts.get(&rule.id).copied().unwrap_or(0);
@@ -403,38 +398,6 @@ impl PresetSessionState {
             }
         }
 
-        // Evaluate EVERY matching cooldown rule and report the longest retry_after_ms.
-        let open_budget = BudgetConfig::default();
-        let mut worst_cooldown: Option<(String, String, u64, String)> = None;
-        for rule in &matched_cooldown_rules {
-            if let LedgerCheckOutcome::RateLimited {
-                scope,
-                rule_id,
-                retry_after_ms,
-                message,
-            } = self
-                .ledger
-                .check_budget_and_rules(now_ms, &open_budget, &[rule])?
-            {
-                let rid = rule_id.unwrap_or_else(|| rule.id.clone());
-                let replace = worst_cooldown
-                    .as_ref()
-                    .is_none_or(|(_, _, prev_retry, _)| retry_after_ms > *prev_retry);
-                if replace {
-                    worst_cooldown = Some((scope, rid, retry_after_ms, message));
-                }
-            }
-        }
-        if let Some((scope, rule_id, retry_after_ms, message)) = worst_cooldown {
-            return Ok(PolicyDecision::RateLimited(rate_limited_error(
-                self.name(),
-                &scope,
-                Some(&rule_id),
-                Some(retry_after_ms),
-                message,
-            )));
-        }
-
         if let Some(limit) = compiled.budget.max_writes_per_session {
             if self.session_writes >= u64::from(limit) {
                 return Ok(PolicyDecision::RateLimited(rate_limited_error(
@@ -447,51 +410,173 @@ impl PresetSessionState {
             }
         }
 
-        let matched_cooldown_rule_ids: Vec<String> = matched_cooldown_rules
-            .iter()
-            .map(|rule| rule.id.clone())
-            .collect();
+        // Evaluate EVERY rolling limit independently (rule min_interval, rule hourly,
+        // budget rpm, budget rph, and non-sleepable budget min_interval) and report
+        // the longest retry_after_ms.
+        let open_budget = BudgetConfig::default();
+        let mut worst_rate_limit: Option<(String, Option<String>, u64, String)> = None;
+        let mut record_rate_limit =
+            |scope: String, rule_id: Option<String>, retry_after_ms: u64, message: String| {
+                let replace = worst_rate_limit
+                    .as_ref()
+                    .is_none_or(|(_, _, prev_retry, _)| retry_after_ms > *prev_retry);
+                if replace {
+                    worst_rate_limit = Some((scope, rule_id, retry_after_ms, message));
+                }
+            };
 
-        match self
-            .ledger
-            .check_budget_and_rules(now_ms, &compiled.budget, &[])?
-        {
-            LedgerCheckOutcome::Allowed => Ok(PolicyDecision::Allow {
-                matched_cooldown_rule_ids,
-            }),
-            LedgerCheckOutcome::RateLimited {
+        for rule in &matched_cooldown_rules {
+            if rule.min_interval_secs.is_some_and(|secs| secs > 0) {
+                let min_only = CompiledActionRule {
+                    id: rule.id.clone(),
+                    description: String::new(),
+                    commands: Vec::new(),
+                    match_role: Vec::new(),
+                    match_name_regex: None,
+                    match_key: Vec::new(),
+                    match_url_glob: None,
+                    mode: rule.mode,
+                    min_interval_secs: rule.min_interval_secs,
+                    max_per_hour: None,
+                    max_per_session: None,
+                    message: rule.message.clone(),
+                };
+                if let LedgerCheckOutcome::RateLimited {
+                    scope,
+                    rule_id,
+                    retry_after_ms,
+                    message,
+                } = self
+                    .ledger
+                    .check_budget_and_rules(now_ms, &open_budget, &[&min_only])?
+                {
+                    record_rate_limit(scope, rule_id.or_else(|| Some(rule.id.clone())), retry_after_ms, message);
+                }
+            }
+
+            if rule.max_per_hour.is_some() {
+                let hourly_only = CompiledActionRule {
+                    id: rule.id.clone(),
+                    description: String::new(),
+                    commands: Vec::new(),
+                    match_role: Vec::new(),
+                    match_name_regex: None,
+                    match_key: Vec::new(),
+                    match_url_glob: None,
+                    mode: rule.mode,
+                    min_interval_secs: None,
+                    max_per_hour: rule.max_per_hour,
+                    max_per_session: None,
+                    message: rule.message.clone(),
+                };
+                if let LedgerCheckOutcome::RateLimited {
+                    scope,
+                    rule_id,
+                    retry_after_ms,
+                    message,
+                } = self
+                    .ledger
+                    .check_budget_and_rules(now_ms, &open_budget, &[&hourly_only])?
+                {
+                    record_rate_limit(scope, rule_id.or_else(|| Some(rule.id.clone())), retry_after_ms, message);
+                }
+            }
+        }
+
+        if compiled.budget.max_writes_per_minute.is_some() {
+            let rpm_only = BudgetConfig {
+                max_writes_per_minute: compiled.budget.max_writes_per_minute,
+                ..BudgetConfig::default()
+            };
+            if let LedgerCheckOutcome::RateLimited {
                 scope,
                 rule_id,
                 retry_after_ms,
                 message,
-            } => Ok(PolicyDecision::RateLimited(rate_limited_error(
+            } = self.ledger.check_budget_and_rules(now_ms, &rpm_only, &[])?
+            {
+                record_rate_limit(scope, rule_id, retry_after_ms, message);
+            }
+        }
+
+        if compiled.budget.max_writes_per_hour.is_some() {
+            let rph_only = BudgetConfig {
+                max_writes_per_hour: compiled.budget.max_writes_per_hour,
+                ..BudgetConfig::default()
+            };
+            if let LedgerCheckOutcome::RateLimited {
+                scope,
+                rule_id,
+                retry_after_ms,
+                message,
+            } = self.ledger.check_budget_and_rules(now_ms, &rph_only, &[])?
+            {
+                record_rate_limit(scope, rule_id, retry_after_ms, message);
+            }
+        }
+
+        let mut sleep_wait: Option<Duration> = None;
+        if compiled.budget.min_write_interval_ms.is_some_and(|ms| ms > 0) {
+            let min_interval_only = BudgetConfig {
+                min_write_interval_ms: compiled.budget.min_write_interval_ms,
+                on_min_interval: compiled.budget.on_min_interval,
+                ..BudgetConfig::default()
+            };
+            match self
+                .ledger
+                .check_budget_and_rules(now_ms, &min_interval_only, &[])?
+            {
+                LedgerCheckOutcome::Allowed => {}
+                LedgerCheckOutcome::RateLimited {
+                    scope,
+                    rule_id,
+                    retry_after_ms,
+                    message,
+                } => {
+                    record_rate_limit(scope, rule_id, retry_after_ms, message);
+                }
+                LedgerCheckOutcome::MinIntervalWait { remaining_ms } => {
+                    let cap_ms = MAX_MIN_INTERVAL_SLEEP_MS.min(req_timeout_ms / 2);
+                    if compiled.budget.on_min_interval == MinIntervalBehavior::Sleep
+                        && remaining_ms <= cap_ms
+                    {
+                        sleep_wait = Some(Duration::from_millis(remaining_ms));
+                    } else {
+                        record_rate_limit(
+                            "budget_min_interval".to_string(),
+                            None,
+                            remaining_ms,
+                            format!("minimum write interval not elapsed; retry in {remaining_ms}ms"),
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some((scope, rule_id, retry_after_ms, message)) = worst_rate_limit {
+            return Ok(PolicyDecision::RateLimited(rate_limited_error(
                 self.name(),
                 &scope,
                 rule_id.as_deref(),
                 Some(retry_after_ms),
                 message,
-            ))),
-            LedgerCheckOutcome::MinIntervalWait { remaining_ms } => {
-                let cap_ms = MAX_MIN_INTERVAL_SLEEP_MS.min(req_timeout_ms / 2);
-                if compiled.budget.on_min_interval == MinIntervalBehavior::Sleep
-                    && remaining_ms <= cap_ms
-                {
-                    Ok(PolicyDecision::SleepThenAllow {
-                        wait: Duration::from_millis(remaining_ms),
-                        matched_cooldown_rule_ids,
-                    })
-                } else {
-                    Ok(PolicyDecision::RateLimited(rate_limited_error(
-                        self.name(),
-                        "budget_min_interval",
-                        None,
-                        Some(remaining_ms),
-                        format!(
-                            "minimum write interval not elapsed; retry in {remaining_ms}ms"
-                        ),
-                    )))
-                }
-            }
+            )));
+        }
+
+        let matched_cooldown_rule_ids: Vec<String> = matched_cooldown_rules
+            .iter()
+            .map(|rule| rule.id.clone())
+            .collect();
+
+        if let Some(wait) = sleep_wait {
+            Ok(PolicyDecision::SleepThenAllow {
+                wait,
+                matched_cooldown_rule_ids,
+            })
+        } else {
+            Ok(PolicyDecision::Allow {
+                matched_cooldown_rule_ids,
+            })
         }
     }
 
@@ -1622,5 +1707,252 @@ message = "Session cap reached"
             session.status_json(base_ms + 4_000)["usage"]["rule_this_session"]["generate-video"],
             2
         );
+    }
+
+    #[test]
+    fn test_hot_reload_persist_windows_toggle_preserves_rolling_history() {
+        let base_ms = 1_700_000_000_000u64;
+        let toml_with_persist = |persist: bool| {
+            format!(
+                r#"
+schema_version = 1
+name = "google-flow"
+domains = ["flow.google.com"]
+
+[budget]
+min_write_interval_ms = 1000
+persist_windows = {persist}
+
+[[action_rules]]
+id = "gen"
+commands = ["click"]
+match_role = ["button"]
+mode = "cooldown"
+min_interval_secs = 30
+"#
+            )
+        };
+        let bump_and_reload = |session: &mut PresetSessionState, path: &Path, toml: &str, secs: u64| {
+            fs::write(path, toml).unwrap();
+            let ts = SystemTime::now() + Duration::from_secs(secs);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(ts)
+                .unwrap();
+            assert!(session.reload_if_changed().unwrap());
+        };
+
+        // Isolated mode: toggling persist_windows must keep all in-memory timestamps and write no files.
+        let iso_tmp = TempDir::new("persist-toggle-iso");
+        let (mut iso_session, iso_toml) = make_session(
+            &iso_tmp,
+            "google-flow",
+            &toml_with_persist(true),
+            ConnectionMode::Isolated,
+            None,
+        );
+        iso_session
+            .commit_write(base_ms, &["gen".to_string()])
+            .unwrap();
+        bump_and_reload(&mut iso_session, &iso_toml, &toml_with_persist(false), 5);
+        assert_eq!(iso_session.status_json(base_ms + 1_000)["usage"]["writes_last_min"], 1);
+        assert_eq!(
+            iso_session.status_json(base_ms + 1_000)["usage"]["rule_last_hour"]["gen"],
+            1
+        );
+        bump_and_reload(&mut iso_session, &iso_toml, &toml_with_persist(true), 10);
+        assert_eq!(iso_session.status_json(base_ms + 1_000)["usage"]["writes_last_min"], 1);
+        assert!(!iso_tmp.path().join("home").join("state").exists());
+
+        // Persisted mode: true -> false -> true preserves every timestamp without double-counting.
+        let disk_tmp = TempDir::new("persist-toggle-disk");
+        let (mut disk_session, disk_toml) = make_session(
+            &disk_tmp,
+            "google-flow",
+            &toml_with_persist(true),
+            ConnectionMode::DefaultReuse,
+            None,
+        );
+        disk_session
+            .commit_write(base_ms, &["gen".to_string()])
+            .unwrap();
+        let ledger_path = disk_session.status_json(base_ms)["ledger_path"]
+            .as_str()
+            .expect("persisted ledger path")
+            .to_string();
+
+        // true -> false carries disk state into memory.
+        bump_and_reload(&mut disk_session, &disk_toml, &toml_with_persist(false), 5);
+        assert_eq!(
+            disk_session.status_json(base_ms + 500)["usage"]["writes_last_min"],
+            1
+        );
+        disk_session
+            .commit_write(base_ms + 1_000, &["gen".to_string()])
+            .unwrap();
+        assert_eq!(
+            disk_session.status_json(base_ms + 2_000)["usage"]["writes_last_min"],
+            2
+        );
+        let mid_raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+        assert_eq!(mid_raw["writes"].as_array().unwrap().len(), 1);
+
+        // false -> true merges in-memory writes back onto disk without duplicating base_ms.
+        bump_and_reload(&mut disk_session, &disk_toml, &toml_with_persist(true), 10);
+        let after_status = disk_session.status_json(base_ms + 2_000);
+        assert_eq!(after_status["usage"]["writes_last_min"], 2);
+        assert_eq!(after_status["usage"]["rule_last_hour"]["gen"], 2);
+        let final_raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+        let writes: Vec<u64> = final_raw["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        let rule_writes: Vec<u64> = final_raw["rules"]["gen"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        assert_eq!(writes, vec![base_ms, base_ms + 1_000]);
+        assert_eq!(rule_writes, vec![base_ms, base_ms + 1_000]);
+    }
+
+    #[test]
+    fn test_longest_retry_after_and_session_budget_precedence() {
+        let tmp = TempDir::new("longest-retry");
+        let base_ms = 1_700_000_000_000u64;
+        let btn = ActionTarget {
+            command: ActionCommand::Click,
+            current_url: "https://flow.google.com/",
+            ref_id: Some("@e1"),
+            role: Some("button"),
+            name: Some("Generate"),
+            key: None,
+        };
+
+        // (a) Single rule violating min_interval_secs AND max_per_hour reports longer retry_after_ms.
+        let same_rule_toml = r#"
+schema_version = 1
+name = "same-rule"
+domains = ["flow.google.com"]
+
+[[action_rules]]
+id = "gen"
+commands = ["click"]
+match_role = ["button"]
+mode = "cooldown"
+min_interval_secs = 60
+max_per_hour = 1
+"#;
+        let (mut same_rule_session, _) = make_session(
+            &tmp,
+            "same-rule",
+            same_rule_toml,
+            ConnectionMode::Isolated,
+            None,
+        );
+        same_rule_session
+            .commit_write(base_ms, &["gen".to_string()])
+            .unwrap();
+        match same_rule_session
+            .evaluate_write_pre(base_ms + 50_000, 30_000, Some(&btn))
+            .unwrap()
+        {
+            PolicyDecision::RateLimited(err) => {
+                let details = err.details.unwrap();
+                assert_eq!(details["scope"], "rule_hourly");
+                assert_eq!(details["rule_id"], "gen");
+                assert_eq!(details["retry_after_ms"], 3_550_000);
+            }
+            other => panic!("expected rule_hourly longest retry_after_ms, got {other:?}"),
+        }
+
+        // (b) budget.max_writes_per_session exhaustion beats transient rule cooldown.
+        let session_cap_toml = r#"
+schema_version = 1
+name = "session-cap"
+domains = ["flow.google.com"]
+
+[budget]
+max_writes_per_session = 1
+
+[[action_rules]]
+id = "gen"
+commands = ["click"]
+match_role = ["button"]
+mode = "cooldown"
+min_interval_secs = 120
+"#;
+        let (mut cap_session, _) = make_session(
+            &tmp,
+            "session-cap",
+            session_cap_toml,
+            ConnectionMode::Isolated,
+            None,
+        );
+        cap_session
+            .commit_write(base_ms, &["gen".to_string()])
+            .unwrap();
+        match cap_session
+            .evaluate_write_pre(base_ms + 1_000, 30_000, Some(&btn))
+            .unwrap()
+        {
+            PolicyDecision::RateLimited(err) => {
+                let details = err.details.unwrap();
+                assert_eq!(details["scope"], "budget_per_session");
+                assert!(details["rule_id"].is_null());
+                assert!(details["retry_after_ms"].is_null());
+            }
+            other => panic!("expected budget_per_session to beat cooldown, got {other:?}"),
+        }
+
+        // (c) Longer budget rolling window beats shorter rule cooldown.
+        let budget_longer_toml = r#"
+schema_version = 1
+name = "budget-longer"
+domains = ["flow.google.com"]
+
+[budget]
+max_writes_per_hour = 2
+
+[[action_rules]]
+id = "gen"
+commands = ["click"]
+match_role = ["button"]
+mode = "cooldown"
+min_interval_secs = 60
+"#;
+        let (mut longer_session, _) = make_session(
+            &tmp,
+            "budget-longer",
+            budget_longer_toml,
+            ConnectionMode::Isolated,
+            None,
+        );
+        longer_session
+            .commit_write(base_ms, &["gen".to_string()])
+            .unwrap();
+        longer_session
+            .commit_write(base_ms + 100_000, &["gen".to_string()])
+            .unwrap();
+        // At base_ms + 150_000: rule cooldown has 10_000ms left, budget hourly has 3_450_000ms left.
+        match longer_session
+            .evaluate_write_pre(base_ms + 150_000, 30_000, Some(&btn))
+            .unwrap()
+        {
+            PolicyDecision::RateLimited(err) => {
+                let details = err.details.unwrap();
+                assert_eq!(details["scope"], "budget_per_hour");
+                assert!(details["rule_id"].is_null());
+                assert_eq!(details["retry_after_ms"], 3_450_000);
+            }
+            other => panic!("expected budget_per_hour to beat shorter rule cooldown, got {other:?}"),
+        }
     }
 }
