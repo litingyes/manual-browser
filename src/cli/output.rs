@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
-use crate::cli::args::{Commands, SkillsCommand, TabCommand};
+use crate::cli::args::{Commands, PresetCommand, PresetExploreCommand, SkillsCommand, TabCommand};
 use crate::daemon::ResponseMeta;
 use crate::error::AppError;
+use crate::preset::PresetWarning;
 
 /// Formats a successful JSON envelope (`{ ok: true, data, meta }`).
 pub fn format_json_ok(data: &Value, meta: &ResponseMeta) -> String {
@@ -39,6 +40,22 @@ pub fn format_human_err(err: &AppError) -> String {
         out.push_str(hint);
     }
     out
+}
+
+/// Formats non-fatal [`PresetWarning`] records for human-readable stderr output.
+pub fn format_human_warnings(warnings: &[PresetWarning]) -> Vec<String> {
+    warnings
+        .iter()
+        .map(|w| {
+            format!(
+                "warning[{}] ({} at {}): {}",
+                w.code,
+                w.preset,
+                w.path.display(),
+                w.message
+            )
+        })
+        .collect()
 }
 
 /// Formats command result data for human-readable stdout output.
@@ -141,8 +158,304 @@ pub fn format_human_ok(command: &Commands, data: &Value, meta: &ResponseMeta) ->
                 .trim_end_matches('\n')
                 .to_string(),
         },
+        Commands::Preset { action } => format_preset(action, data),
         Commands::Daemon { .. } => String::new(),
     }
+}
+
+fn format_preset(action: &PresetCommand, data: &Value) -> String {
+    match action {
+        PresetCommand::List => format_preset_list(data),
+        PresetCommand::Show { .. } => format_preset_show(data),
+        PresetCommand::Guide { .. } => data
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim_end_matches('\n')
+            .to_string(),
+        PresetCommand::Init { .. } => {
+            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+            let source = data.get("source").and_then(Value::as_str).unwrap_or("");
+            let toml_path = data.get("toml_path").and_then(Value::as_str).unwrap_or("");
+            let guide_path = data.get("guide_path").and_then(Value::as_str).unwrap_or("");
+            format!(
+                "initialized preset {name} [{source}]\n  preset.toml: {toml_path}\n  guide.md: {guide_path}\nhint: edit preset.toml and run `manual-browser preset validate {name}`"
+            )
+        }
+        PresetCommand::Validate { .. } => format_preset_validate(data),
+        PresetCommand::Resume => {
+            let resumed = data
+                .get("resumed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !resumed {
+                return data
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no preset bound to this session")
+                    .to_string();
+            }
+            let preset = data.get("preset").and_then(Value::as_str).unwrap_or("");
+            let checked = data
+                .get("checked_tabs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cleared = data
+                .get("cleared_handoff")
+                .is_some_and(|v| !v.is_null());
+            if cleared {
+                format!("resumed preset {preset} (cleared pending handoff; checked {checked} tab(s))")
+            } else {
+                format!("preset {preset} active (no pending handoff; checked {checked} tab(s))")
+            }
+        }
+        PresetCommand::Explore { action } => match action {
+            PresetExploreCommand::Start { .. }
+            | PresetExploreCommand::Stop
+            | PresetExploreCommand::Status => {
+                let exploring = data
+                    .get("exploring")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let path = data
+                    .get("journal_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let count = data
+                    .get("event_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let pace = data.get("pace").and_then(Value::as_str).unwrap_or("");
+                format!(
+                    "exploring: {exploring}\njournal_path: {path}\nevent_count: {count}\npace: {pace}"
+                )
+            }
+            PresetExploreCommand::Summary { .. } => format_explore_summary(data),
+        },
+        PresetCommand::Draft { .. } => {
+            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+            let source = data.get("source").and_then(Value::as_str).unwrap_or("");
+            let from_session = data
+                .get("from_session")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let toml_path = data.get("toml_path").and_then(Value::as_str).unwrap_or("");
+            let guide_path = data.get("guide_path").and_then(Value::as_str).unwrap_or("");
+            let event_count = data
+                .pointer("/summary/event_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            format!(
+                "drafted preset {name} [{source}] from session {from_session} ({event_count} events)\n  preset.toml: {toml_path}\n  guide.md: {guide_path}\nhint: review the generated files and run `manual-browser preset validate {name}`"
+            )
+        }
+    }
+}
+
+fn format_preset_list(data: &Value) -> String {
+    let Some(presets) = data.get("presets").and_then(Value::as_array) else {
+        return "No presets found.".to_string();
+    };
+    if presets.is_empty() {
+        return "No presets found.".to_string();
+    }
+    let mut lines = Vec::with_capacity(presets.len());
+    for p in presets {
+        let name = p.get("name").and_then(Value::as_str).unwrap_or("");
+        let source = p.get("source").and_then(Value::as_str).unwrap_or("");
+        let valid = p.get("valid").and_then(Value::as_bool).unwrap_or(false);
+        let has_guide = p.get("has_guide").and_then(Value::as_bool).unwrap_or(false);
+        if valid {
+            let domains = p
+                .get("domains")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let desc = p.get("description").and_then(Value::as_str).unwrap_or("");
+            let guide_label = if has_guide { "yes" } else { "no" };
+            if desc.is_empty() {
+                lines.push(format!(
+                    "{name}  [{source}]  valid  domains=[{domains}]  guide={guide_label}"
+                ));
+            } else {
+                lines.push(format!(
+                    "{name}  [{source}]  valid  domains=[{domains}]  guide={guide_label}  {desc}"
+                ));
+            }
+        } else {
+            let err = p
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("invalid preset");
+            lines.push(format!("{name}  [{source}]  INVALID  error={err}"));
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_preset_show(data: &Value) -> String {
+    let mut lines = Vec::new();
+    let name = data.get("name").and_then(Value::as_str).unwrap_or("");
+    let source = data.get("source").and_then(Value::as_str).unwrap_or("");
+    let valid = data.get("valid").and_then(Value::as_bool).unwrap_or(false);
+    let toml_path = data.get("toml_path").and_then(Value::as_str).unwrap_or("");
+    let guide_path = data.get("guide_path").and_then(Value::as_str).unwrap_or("");
+    let has_guide = data.get("has_guide").and_then(Value::as_bool).unwrap_or(false);
+
+    lines.push(format!("preset: {name} [{source}]"));
+    lines.push(format!("valid: {valid}"));
+    lines.push(format!("preset.toml: {toml_path}"));
+    lines.push(format!(
+        "guide.md: {} ({})",
+        guide_path,
+        if has_guide { "present" } else { "missing" }
+    ));
+
+    if valid {
+        if let Some(desc) = data.get("description").and_then(Value::as_str) {
+            if !desc.is_empty() {
+                lines.push(format!("description: {desc}"));
+            }
+        }
+        if let Some(domains) = data.get("domains").and_then(Value::as_array) {
+            let joined: Vec<&str> = domains.iter().filter_map(Value::as_str).collect();
+            lines.push(format!("domains: {}", joined.join(", ")));
+        }
+        if let Some(allow) = data.get("allow_domains").and_then(Value::as_array) {
+            let joined: Vec<&str> = allow.iter().filter_map(Value::as_str).collect();
+            lines.push(format!("allow_domains: {}", joined.join(", ")));
+        }
+        if let Some(pace) = data.get("default_pace").and_then(Value::as_str) {
+            lines.push(format!("default_pace: {pace}"));
+        }
+        let rules_count = data
+            .get("action_rules")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        lines.push(format!("action_rules: {rules_count}"));
+    } else if let Some(err) = data.get("error").and_then(Value::as_str) {
+        lines.push(format!("error: {err}"));
+    }
+
+    if let Some(warnings) = data.pointer("/validation/warnings").and_then(Value::as_array) {
+        for w in warnings.iter().filter_map(Value::as_str) {
+            lines.push(format!("warning: {w}"));
+        }
+    }
+
+    if let Some(live) = data.get("live").filter(|v| !v.is_null()) {
+        let binding = live.get("binding").and_then(Value::as_str).unwrap_or("");
+        let writes_min = live
+            .pointer("/usage/writes_last_min")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let writes_hr = live
+            .pointer("/usage/writes_last_hour")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let writes_sess = live
+            .pointer("/usage/writes_this_session")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let handoff = live
+            .get("handoff_pending")
+            .is_some_and(|v| !v.is_null());
+        lines.push(format!(
+            "live: active (binding={binding}, writes_min={writes_min}, writes_hour={writes_hr}, writes_session={writes_sess}, handoff_pending={handoff})"
+        ));
+    }
+
+    lines.join("\n")
+}
+
+fn format_preset_validate(data: &Value) -> String {
+    let checked = data.get("checked").and_then(Value::as_u64).unwrap_or(0);
+    if checked == 0 {
+        return "No presets found to validate.".to_string();
+    }
+    let mut lines = Vec::new();
+    if let Some(results) = data.get("results").and_then(Value::as_array) {
+        for r in results {
+            let name = r.get("name").and_then(Value::as_str).unwrap_or("");
+            let source = r.get("source").and_then(Value::as_str).unwrap_or("");
+            let valid = r.get("valid").and_then(Value::as_bool).unwrap_or(false);
+            let status = if valid { "ok" } else { "INVALID" };
+            lines.push(format!("{name} [{source}]: {status}"));
+            if let Some(warnings) = r.get("warnings").and_then(Value::as_array) {
+                for w in warnings.iter().filter_map(Value::as_str) {
+                    lines.push(format!("  warning: {w}"));
+                }
+            }
+            if let Some(errors) = r.get("errors").and_then(Value::as_array) {
+                for e in errors.iter().filter_map(Value::as_str) {
+                    lines.push(format!("  error: {e}"));
+                }
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn format_explore_summary(data: &Value) -> String {
+    let session = data.get("session").and_then(Value::as_str).unwrap_or("");
+    let path = data
+        .get("journal_path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let summary = data.get("summary").unwrap_or(&Value::Null);
+    let event_count = summary
+        .get("event_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let median_ms = summary
+        .get("median_write_interval_ms")
+        .and_then(Value::as_u64)
+        .map_or_else(|| "none".to_string(), |ms| format!("{ms}ms"));
+
+    let mut lines = vec![
+        format!("session: {session}"),
+        format!("journal_path: {path}"),
+        format!("events: {event_count}"),
+        format!("median_write_interval: {median_ms}"),
+    ];
+
+    if let Some(hosts) = summary.get("hosts").and_then(Value::as_array) {
+        if !hosts.is_empty() {
+            lines.push("hosts:".to_string());
+            for h in hosts {
+                let host = h.get("host").and_then(Value::as_str).unwrap_or("");
+                let count = h.get("count").and_then(Value::as_u64).unwrap_or(0);
+                lines.push(format!("  - {host} ({count})"));
+            }
+        }
+    }
+    if let Some(routes) = summary.get("routes").and_then(Value::as_array) {
+        if !routes.is_empty() {
+            lines.push(format!("routes: {}", routes.len()));
+            for r in routes.iter().take(10) {
+                let host = r.get("host").and_then(Value::as_str).unwrap_or("");
+                let path_pat = r.get("path_pattern").and_then(Value::as_str).unwrap_or("");
+                let visits = r.get("visits").and_then(Value::as_u64).unwrap_or(0);
+                lines.push(format!("  - {host}{path_pat} ({visits}x)"));
+            }
+        }
+    }
+    if let Some(interactions) = summary.get("interactions").and_then(Value::as_array) {
+        lines.push(format!("interactions: {}", interactions.len()));
+    }
+    if let Some(signals) = summary.get("signals").and_then(Value::as_array) {
+        if !signals.is_empty() {
+            let joined: Vec<&str> = signals.iter().filter_map(Value::as_str).collect();
+            lines.push(format!("signals: {}", joined.join(", ")));
+        }
+    }
+
+    lines.join("\n")
 }
 
 fn format_get(data: &Value) -> String {
@@ -234,9 +547,31 @@ fn format_status(data: &Value) -> String {
         .pointer("/cursor/y")
         .and_then(Value::as_f64)
         .unwrap_or(0.0);
-    format!(
+    let mut out = format!(
         "session: {session}\npid: {pid}\nversion: {version}\nmode: {mode}\npace: {pace}\nattention: {attention}\ntarget_id: {target}\nurl: {url}\nseed: {seed}\ncursor: ({cx:.1}, {cy:.1})"
-    )
+    );
+    if let Some(preset_name) = data.pointer("/preset/name").and_then(Value::as_str) {
+        let binding = data
+            .pointer("/preset/binding")
+            .and_then(Value::as_str)
+            .unwrap_or("auto");
+        out.push_str(&format!("\npreset: {preset_name} ({binding})"));
+    }
+    if data.get("handoff_pending").is_some_and(|v| !v.is_null()) {
+        out.push_str("\nhandoff_pending: true");
+    }
+    if data.get("exploring").and_then(Value::as_bool) == Some(true) {
+        let path = data
+            .get("explore_journal_path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if path.is_empty() {
+            out.push_str("\nexploring: true");
+        } else {
+            out.push_str(&format!("\nexploring: true ({path})"));
+        }
+    }
+    out
 }
 
 fn format_doctor(data: &Value) -> String {
@@ -346,5 +681,63 @@ mod tests {
         let human = format_human_err(&err);
         assert!(human.contains("error[occluded]: target is covered"));
         assert!(human.contains("hint: dismiss the overlay first"));
+    }
+
+    #[test]
+    fn test_preset_human_formatting_and_warnings() {
+        let warnings = vec![PresetWarning {
+            code: "preset_invalid_skipped".to_string(),
+            preset: "broken".to_string(),
+            path: std::path::PathBuf::from("/tmp/broken/preset.toml"),
+            message: "expected key".to_string(),
+        }];
+        let rendered_warnings = format_human_warnings(&warnings);
+        assert_eq!(rendered_warnings.len(), 1);
+        assert!(rendered_warnings[0].contains("preset_invalid_skipped"));
+        assert!(rendered_warnings[0].contains("broken"));
+
+        let meta = sample_meta();
+        let list_out = format_human_ok(
+            &Commands::Preset {
+                action: PresetCommand::List,
+            },
+            &json!({
+                "presets": [
+                    {
+                        "name": "ok-site",
+                        "source": "project",
+                        "valid": true,
+                        "domains": ["example.com"],
+                        "has_guide": true,
+                        "description": "Demo"
+                    },
+                    {
+                        "name": "bad-site",
+                        "source": "user",
+                        "valid": false,
+                        "has_guide": false,
+                        "error": "parse failure"
+                    }
+                ]
+            }),
+            &meta,
+        );
+        assert!(list_out.contains("ok-site  [project]  valid"));
+        assert!(list_out.contains("bad-site  [user]  INVALID  error=parse failure"));
+
+        let resume_out = format_human_ok(
+            &Commands::Preset {
+                action: PresetCommand::Resume,
+            },
+            &json!({
+                "resumed": true,
+                "preset": "ok-site",
+                "cleared_handoff": { "url": "https://example.com/login" },
+                "checked_tabs": 2
+            }),
+            &meta,
+        );
+        assert!(resume_out.contains("resumed preset ok-site"));
+        assert!(resume_out.contains("checked 2 tab(s)"));
     }
 }

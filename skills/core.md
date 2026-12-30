@@ -32,6 +32,12 @@ Keep one session cleanly configured; use `manual-browser close` (or `--all`) whe
 
 `--pace` is sticky per `--session` — omit it on subsequent commands to preserve the active pace. Read commands (`snapshot`, `get`, `screenshot --annotate`, `status`, `tab list`, `doctor`, `skills`) incur zero artificial delay.
 
+## Site Presets (`--preset`)
+
+- Sessions auto-match site presets by target hostname or bind explicitly via `--preset <name>` (`MANUAL_BROWSER_PRESET`).
+- When a preset attaches, read its playbook with `manual-browser preset guide <name>`. Inspect available presets with `manual-browser preset list` and `preset show <name>`.
+- If a session pauses for human sign-in, 2FA, or verification (`handoff_required`), ask the user to complete it in the browser and then run `manual-browser preset resume`.
+
 ## Error Recovery
 
 - `chrome_remote_debugging_disabled`: ask the user to enable `chrome://inspect/#remote-debugging` in Chrome, or use `--profile` / `--isolated`, or run `manual-browser doctor`.
@@ -40,3 +46,6 @@ Keep one session cleanly configured; use `manual-browser close` (or `--all`) whe
 - `stale_ref` / `unknown_ref`: the element moved, detached, or became hidden. Re-run `manual-browser snapshot -i`.
 - `occluded`: another element (e.g., modal or banner) covers the target. Inspect `snapshot -i` or `screenshot --annotate`, dismiss the overlay, and retry.
 - `tab_gone`: the pinned tab was closed. Open or select another owned tab with `tab new` / `tab use`, or run `close` to reset the session.
+- `handoff_required`: a human-only gate (login, 2FA, checkout, or verification) is active. Ask the user to complete it in Chrome, then run `manual-browser preset resume`.
+- `preset_rate_limited`: a preset write budget or `[[action_rules]]` cooldown was hit; respect the reported retry window before retrying.
+- `preset_blocked`: the target URL, domain, or action is disallowed by the active preset policy.
