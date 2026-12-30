@@ -6,6 +6,61 @@ This file is updated automatically by the release workflow when a `v*` tag is pu
 
 [简体中文](./CHANGELOG.zh-CN.md)
 
+## [v0.2.0] - 2026-12-30
+
+> Introduces declarative Site Presets (`preset.toml` + `guide.md` + optional `meta.toml`) with cross-frame human handoff locks, cross-process rolling write budgets, a privacy-safe exploration & live-verification authoring pipeline, and a GitHub-backed Community Registry & `github:` direct installer CLI, alongside the Gentle Drift brand identity and bilingual engineering blog.
+
+### Features
+
+- **preset:** add declarative `preset.toml` schema validation, canonical URL matching, and `preset_invalid`/`preset_blocked`/`preset_rate_limited`/`handoff_required` error codes ([622e7ca](https://github.com/litingyes/manual-browser/commit/622e7ca8fa656b4d67c0aadb2be5a1288c9d5c97))
+- **preset:** implement project/user preset discovery, precedence, hostname auto-matching, and hot-reload ([39e5d84](https://github.com/litingyes/manual-browser/commit/39e5d843e14dab8efbb67a879e4a166f633c9569))
+- **preset:** add `flock`-locked cross-process rolling write budget and `[[action_rules]]` cooldown ledger ([062db8c](https://github.com/litingyes/manual-browser/commit/062db8cf24a310f56da7e2777f8858a028ca0c5a))
+- **preset:** implement pure `PresetSessionState` policy engine and human handoff state machine ([79296f3](https://github.com/litingyes/manual-browser/commit/79296f33951fea6db28f0f19b9c7f4d9953e28aa))
+- **preset:** add privacy-safe `--explore` journal recording and starter preset synthesizer (`preset draft`) ([a30b530](https://github.com/litingyes/manual-browser/commit/a30b5308ec17109fd55c050a8b47911309405b2c))
+- **snapshot:** add cross-frame OOPIF handoff signal detection and focused AX collectors ([0997d80](https://github.com/litingyes/manual-browser/commit/0997d801da26b2bda1456a28f9e00bde50e0eb88))
+- **daemon:** integrate Site Preset guardrails, handoff pause/resume lock, and exploration journal recorder ([571fcdc](https://github.com/litingyes/manual-browser/commit/571fcdc89297f5c892810ec8e366f237feb3cf58))
+- **cli:** add `--preset`, `--explore`, core `preset` subcommands (`list`/`show`/`guide`/`init`/`validate`/`resume`/`draft`/`explore`), and embedded `preset-author` skill ([ac18a05](https://github.com/litingyes/manual-browser/commit/ac18a0577e0c6409dac814318ed966f6a0153837))
+- **preset:** add `registry_error`, zero-OpenSSL `reqwest` (`rustls-tls`) + `sha2` dependencies, `meta.toml` v1 schema with 90-day staleness detection, and atomic `0600` `.source.json` provenance tracking ([3a054d7](https://github.com/litingyes/manual-browser/commit/3a054d7b518d8ce10f49ff2e5d6a2323a2976bde))
+- **preset:** add privacy, secret/token, invisible/BiDi character, shell-pipe, and prompt-injection linter with report-note scrubbing ([86b0aad](https://github.com/litingyes/manual-browser/commit/86b0aade0f92adb41b3dff7002080c0e9c022118))
+- **preset:** add package verifier (`verify_preset_dir`), symlink/allowlist/size-cap guards, 5-section guide checks, and live rule auditor ([572b852](https://github.com/litingyes/manual-browser/commit/572b8529edaac3f3acaa5429b06b7c6f5a0447d1))
+- **preset:** upgrade explore journal v2 with sequence numbers, `Capture`/`Wait` events, landmark deltas, scroll folding, and 5-section `--with-meta` drafts ([934998b](https://github.com/litingyes/manual-browser/commit/934998bf4af8c7967de586ad3796cba1a891445a))
+- **daemon:** add read-only pure-CDP AX collector, handoff-safe `preset explore capture`, `wait` signal logging, and `preset verify --live` ([f01cd70](https://github.com/litingyes/manual-browser/commit/f01cd7000724c51850fbb3cb3d32d5857f06b8b0))
+- **preset:** add GitHub-backed Registry v1 client and `github:` direct installer with SHA-256 verification, `min_cli_version` gating, security lint gating, and atomic rollback ([4268c05](https://github.com/litingyes/manual-browser/commit/4268c05037ebb899403629fb65ce1c6a8d478467))
+- **cli:** add `preset explore capture`, `preset verify [--live] [--strict]`, `preset search`, `preset install`, `preset update`, `preset remove`, and `preset report` with non-TTY confirmation gates ([b6523c5](https://github.com/litingyes/manual-browser/commit/b6523c51c37fe57005484765c4aecb5884e4cd31))
+- **brand:** add Gentle Drift project logo, adaptive SVG/PNG brand kit assets, favicons, and docs/README branding ([e6fafb4](https://github.com/litingyes/manual-browser/commit/e6fafb4d286cee5de7fe72c24f9728206d00557b))
+- **docs:** embed bilingual promo video showcase and enable Vercel `cleanUrls` ([2e75935](https://github.com/litingyes/manual-browser/commit/2e759352bbc3cb8fcd7b94c35bc713991e8600cc))
+- **docs:** add bilingual blog section powered by VitePress `createContentLoader`, `BlogIndex`, and `BlogLayout` ([50eab7f](https://github.com/litingyes/manual-browser/commit/50eab7f0a38538cd240e2bc7e36ea1e6f35cc4ca))
+
+### Bug Fixes
+
+- **preset:** stabilize pre-creation profile scope hashing and test real `flock` contention ([6920510](https://github.com/litingyes/manual-browser/commit/69205100f2efa1d252e942d1d735b135023454f7))
+- **preset:** preserve rolling ledger history across preset reloads and report the longest active retry delay ([efdf2ca](https://github.com/litingyes/manual-browser/commit/efdf2cae02f801095a6edff90eb5d449cd1ae6c8))
+- **preset:** strip control characters from exploration journal `host` and `path_pattern` fields ([a4ba77b](https://github.com/litingyes/manual-browser/commit/a4ba77b7455589b6ebb8d4499d849091ec3d95ee))
+- **daemon:** harden handoff gate enforcement, verified resume across live tabs, and pre-navigation URL checks ([91a2c05](https://github.com/litingyes/manual-browser/commit/91a2c0570559f1c79812aaac66e56515f0b9f650))
+- **cli:** keep `status` and read-only `preset` queries strictly side-effect free without spawning Chrome or a daemon ([48d3531](https://github.com/litingyes/manual-browser/commit/48d35314f015c33451e004bb376d3610e3249e25))
+- **preset:** resolve whole-branch edge cases in preset matching, policy enforcement, and handoff recovery ([9fe3aa5](https://github.com/litingyes/manual-browser/commit/9fe3aa5504e647833652e9f795d81dbdad7e8ea3))
+- **blog:** widen blog index to a 2-column grid beside a sticky series rail, fix stretched card/row link overlays, clamp card descriptions cleanly, and fix `#doc-before`/`#doc-after` post header/footer selectors ([30cfdd4](https://github.com/litingyes/manual-browser/commit/30cfdd47baef717f197523eacaa97574605d7727))
+
+### Documentation
+
+- add `AGENTS.md` diagram freshness rule, SVG skeleton loader, and reorganized documentation navigation ([7d80240](https://github.com/litingyes/manual-browser/commit/7d80240ea97f4dcc8db291ad9f29ae9e754b0dd1))
+- **preset:** add bilingual Site Presets guides, CLI reference updates, and refreshed Archify diagrams ([b7f0e56](https://github.com/litingyes/manual-browser/commit/b7f0e567642e1951937e6dff3543dd55d19709d2))
+- **preset:** replace non-existent `preset status` reference with `preset show` ([0989852](https://github.com/litingyes/manual-browser/commit/0989852b3559c3bb5d2df72b20e137467bf358bd))
+- **blog:** publish remaining three posts of the four-part bilingual architecture & engineering series ([2ff6617](https://github.com/litingyes/manual-browser/commit/2ff66174ae83535b4dc31800a46ae4fe55c6ad14))
+- **skills:** update embedded `core` and `preset-author` skills for capture, verify, and Registry CLI workflows ([ccb6503](https://github.com/litingyes/manual-browser/commit/ccb65039e4b6186c7f7e9e60a1a41332afc57baf))
+- **preset:** update bilingual guides, CLI reference, architecture docs, and refreshed Archify diagrams for authoring and Registry CLI ([647d0b4](https://github.com/litingyes/manual-browser/commit/647d0b49cbb5bcbf8841fa1f9e63ba1ff07d52ed))
+
+### Maintenance & CI
+
+- **docs:** remove GitHub Pages workflow and base path for Vercel hosting ([7ef7f28](https://github.com/litingyes/manual-browser/commit/7ef7f284e5fbbf7d00c4a6ea1a08837f548701ea))
+- **docs:** sync `PromoVideo` showcase with global VitePress locale ([7fd5d26](https://github.com/litingyes/manual-browser/commit/7fd5d2644bc42f301fcd5aabadcae3a817a0b7b6))
+- ignore local `.worktrees` directory in `.gitignore` ([39a61e3](https://github.com/litingyes/manual-browser/commit/39a61e3950c147f5cce82512259042e1e3e8abb3))
+- **preset:** add mock-CDP daemon and CLI integration tests for Site Presets ([c3d07fc](https://github.com/litingyes/manual-browser/commit/c3d07fcc649c97f51585818b5224e05641fdf928))
+- **preset:** verify `explicit_pace` restart persistence and replace event sleeps with polling ([e941e53](https://github.com/litingyes/manual-browser/commit/e941e53784aef4743fb046c393818ba6c00efc13))
+- apply `rustfmt` formatting and resolve `clippy::bool_assert_comparison` lints ([f0a2ce5](https://github.com/litingyes/manual-browser/commit/f0a2ce5fcf42206afd591446513614252c0e47fa))
+
+**Full Changelog**: https://github.com/litingyes/manual-browser/compare/v0.1.1...v0.2.0
+
 ## [v0.1.1] - 2026-12-29
 
 > Live Chrome reliability patch fixing CDP discovery, OOPIF nesting, hit-test scroll offsets, occluded input recovery, navigation settle, and `screenshot --annotate`, alongside a redesigned interactive bilingual changelog and release pre-flight workflow.

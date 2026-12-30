@@ -1,6 +1,6 @@
 {
   "name": "manual-browser",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.",
   "license": "MIT",
   "repository": {
@@ -31,10 +31,10 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@manual-browser/darwin-arm64": "0.1.1",
-    "@manual-browser/darwin-x64": "0.1.1",
-    "@manual-browser/linux-x64-gnu": "0.1.1",
-    "@manual-browser/linux-arm64-gnu": "0.1.1",
-    "@manual-browser/win32-x64-msvc": "0.1.1"
+    "@manual-browser/darwin-arm64": "0.2.0",
+    "@manual-browser/darwin-x64": "0.2.0",
+    "@manual-browser/linux-x64-gnu": "0.2.0",
+    "@manual-browser/linux-arm64-gnu": "0.2.0",
+    "@manual-browser/win32-x64-msvc": "0.2.0"
   }
 }

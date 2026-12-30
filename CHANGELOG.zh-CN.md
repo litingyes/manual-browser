@@ -4,6 +4,61 @@
 
 [English](./CHANGELOG.md)
 
+## [v0.2.0] - 2026-12-30
+
+> 推出声明式站点预设（Site Presets：`preset.toml` + `guide.md` + 可选 `meta.toml`），提供跨帧人工交接锁、跨进程滚动写入预算、隐私安全的探索采集与实时规则校验工具链，以及基于 GitHub 的社区 Registry 与 `github:` 直装 CLI，并同步上线 Gentle Drift 品牌视觉与中英双语工程博客。
+
+### 新功能
+
+- **preset：** 新增声明式 `preset.toml` 模式校验、规范 URL 匹配器以及 `preset_invalid`/`preset_blocked`/`preset_rate_limited`/`handoff_required` 错误码 ([622e7ca](https://github.com/litingyes/manual-browser/commit/622e7ca8fa656b4d67c0aadb2be5a1288c9d5c97))
+- **preset：** 实现项目级与用户级预设自动发现、优先级覆盖、主机名自动匹配与热重载 ([39e5d84](https://github.com/litingyes/manual-browser/commit/39e5d843e14dab8efbb67a879e4a166f633c9569))
+- **preset：** 新增基于 `flock` 文件锁的跨进程滚动写入预算与 `[[action_rules]]` 冷却账本 ([062db8c](https://github.com/litingyes/manual-browser/commit/062db8cf24a310f56da7e2777f8858a028ca0c5a))
+- **preset：** 实现纯函数 `PresetSessionState` 策略引擎与人工交接状态机 ([79296f3](https://github.com/litingyes/manual-browser/commit/79296f33951fea6db28f0f19b9c7f4d9953e28aa))
+- **preset：** 新增隐私安全的 `--explore` 探索日志记录与初始预设生成器（`preset draft`） ([a30b530](https://github.com/litingyes/manual-browser/commit/a30b5308ec17109fd55c050a8b47911309405b2c))
+- **snapshot：** 新增跨帧 OOPIF 人工交接信号采集与焦点无障碍节点采集器 ([0997d80](https://github.com/litingyes/manual-browser/commit/0997d801da26b2bda1456a28f9e00bde50e0eb88))
+- **daemon：** 集成站点预设护栏、人工交接暂停/恢复锁与探索日志记录器 ([571fcdc](https://github.com/litingyes/manual-browser/commit/571fcdc89297f5c892810ec8e366f237feb3cf58))
+- **cli：** 新增 `--preset`、`--explore`、核心 `preset` 子命令（`list`/`show`/`guide`/`init`/`validate`/`resume`/`draft`/`explore`）及内置 `preset-author` Skill ([ac18a05](https://github.com/litingyes/manual-browser/commit/ac18a0577e0c6409dac814318ed966f6a0153837))
+- **preset：** 新增 `registry_error`、零 OpenSSL 依赖的 `reqwest`（`rustls-tls`）与 `sha2`、`meta.toml` v1 协议（含 90 天过期提示）及原子 `0600` `.source.json` 来源元数据 ([3a054d7](https://github.com/litingyes/manual-browser/commit/3a054d7b518d8ce10f49ff2e5d6a2323a2976bde))
+- **preset：** 新增隐私、密钥/令牌、不可见与双向控制字符、`curl|sh` 管道及提示词注入静态安全检查器与上报备注脱敏 ([86b0aad](https://github.com/litingyes/manual-browser/commit/86b0aade0f92adb41b3dff7002080c0e9c022118))
+- **preset：** 新增预设包校验器（`verify_preset_dir`）、符号链接/文件白名单/体积上限守卫、五节指南结构检查与实时规则审计器 ([572b852](https://github.com/litingyes/manual-browser/commit/572b8529edaac3f3acaa5429b06b7c6f5a0447d1))
+- **preset：** 升级探索日志 v2，支持递增序号、`Capture`/`Wait` 事件、地标差异对比、连续滚动折叠与带 `--with-meta` 的五节草稿生成 ([934998b](https://github.com/litingyes/manual-browser/commit/934998bf4af8c7967de586ad3796cba1a891445a))
+- **daemon：** 新增只读纯 CDP 无障碍快照采集、交接期间安全执行的 `preset explore capture`、`wait` 信号记录与 `preset verify --live` ([f01cd70](https://github.com/litingyes/manual-browser/commit/f01cd7000724c51850fbb3cb3d32d5857f06b8b0))
+- **preset：** 新增基于 GitHub 的社区 Registry v1 客户端与 `github:` 直装器，内置 SHA-256 校验、`min_cli_version` 门控、安全 lint 门控与原子回滚 ([4268c05](https://github.com/litingyes/manual-browser/commit/4268c05037ebb899403629fb65ce1c6a8d478467))
+- **cli：** 新增 `preset explore capture`、`preset verify [--live] [--strict]`、`preset search`、`preset install`、`preset update`、`preset remove` 与 `preset report` 及非 TTY 确认门控 ([b6523c5](https://github.com/litingyes/manual-browser/commit/b6523c51c37fe57005484765c4aecb5884e4cd31))
+- **brand：** 新增 Gentle Drift 项目 Logo、自适应浅/深色 SVG 与 PNG 品牌套件、Favicon 及文档站/README 品牌标识 ([e6fafb4](https://github.com/litingyes/manual-browser/commit/e6fafb4d286cee5de7fe72c24f9728206d00557b))
+- **docs：** 在文档首页嵌入中英双语宣传视频展示并启用 Vercel `cleanUrls` ([2e75935](https://github.com/litingyes/manual-browser/commit/2e759352bbc3cb8fcd7b94c35bc713991e8600cc))
+- **docs：** 基于 VitePress `createContentLoader`、`BlogIndex` 与 `BlogLayout` 上线中英双语博客栏目 ([50eab7f](https://github.com/litingyes/manual-browser/commit/50eab7f0a38538cd240e2bc7e36ea1e6f35cc4ca))
+
+### 问题修复
+
+- **preset：** 稳定创建前 Profile 作用域哈希并补充真实 `flock` 并发竞争测试 ([6920510](https://github.com/litingyes/manual-browser/commit/69205100f2efa1d252e942d1d735b135023454f7))
+- **preset：** 在预设热重载时保留滚动账本历史并返回最长的生效重试等待时长 ([efdf2ca](https://github.com/litingyes/manual-browser/commit/efdf2cae02f801095a6edff90eb5d449cd1ae6c8))
+- **preset：** 剥离探索日志 `host` 与 `path_pattern` 字段中的控制字符 ([a4ba77b](https://github.com/litingyes/manual-browser/commit/a4ba77b7455589b6ebb8d4499d849091ec3d95ee))
+- **daemon：** 加固人工交接门控拦截、跨实时标签页的恢复校验以及导航前 URL 规则检查 ([91a2c05](https://github.com/litingyes/manual-browser/commit/91a2c0570559f1c79812aaac66e56515f0b9f650))
+- **cli：** 确保 `status` 与只读 `preset` 查询完全无副作用，不拉起 Chrome 或守护进程 ([48d3531](https://github.com/litingyes/manual-browser/commit/48d35314f015c33451e004bb376d3610e3249e25))
+- **preset：** 修复预设匹配、策略执行与人工交接恢复中的边界条件问题 ([9fe3aa5](https://github.com/litingyes/manual-browser/commit/9fe3aa5504e647833652e9f795d81dbdad7e8ea3))
+- **blog：** 将博客首页加宽为两列紧凑卡片并搭配吸顶系列导航栏，修复整卡链接覆盖区域、卡片摘要行数截断以及 `#doc-before`/`#doc-after` 文章页眉页脚样式选择器 ([30cfdd4](https://github.com/litingyes/manual-browser/commit/30cfdd47baef717f197523eacaa97574605d7727))
+
+### 文档更新
+
+- 新增 `AGENTS.md` 架构图新鲜度规范、SVG 骨架屏加载器并重组文档导航结构 ([7d80240](https://github.com/litingyes/manual-browser/commit/7d80240ea97f4dcc8db291ad9f29ae9e754b0dd1))
+- **preset：** 新增中英双语站点预设指南、CLI 参考文档并刷新 Archify 架构图 ([b7f0e56](https://github.com/litingyes/manual-browser/commit/b7f0e567642e1951937e6dff3543dd55d19709d2))
+- **preset：** 将文档中不存在的 `preset status` 替换为 `preset show` ([0989852](https://github.com/litingyes/manual-browser/commit/0989852b3559c3bb5d2df72b20e137467bf358bd))
+- **blog：** 发布四篇中英双语架构与工程实践系列博文中的其余三篇 ([2ff6617](https://github.com/litingyes/manual-browser/commit/2ff66174ae83535b4dc31800a46ae4fe55c6ad14))
+- **skills：** 更新内置 `core` 与 `preset-author` Skill 以覆盖采集、校验与社区 Registry CLI 工作流 ([ccb6503](https://github.com/litingyes/manual-browser/commit/ccb65039e4b6186c7f7e9e60a1a41332afc57baf))
+- **preset：** 更新中英双语站点预设指南、CLI 参考、架构文档并刷新 Archify 架构图 ([647d0b4](https://github.com/litingyes/manual-browser/commit/647d0b49cbb5bcbf8841fa1f9e63ba1ff07d52ed))
+
+### 维护与 CI
+
+- **docs：** 移除 GitHub Pages 工作流与路径前缀以适配 Vercel 部署 ([7ef7f28](https://github.com/litingyes/manual-browser/commit/7ef7f284e5fbbf7d00c4a6ea1a08837f548701ea))
+- **docs：** 让宣传视频组件随 VitePress 全局语言切换 ([7fd5d26](https://github.com/litingyes/manual-browser/commit/7fd5d2644bc42f301fcd5aabadcae3a817a0b7b6))
+- 在 `.gitignore` 中忽略本地 `.worktrees` 目录 ([39a61e3](https://github.com/litingyes/manual-browser/commit/39a61e3950c147f5cce82512259042e1e3e8abb3))
+- **preset：** 新增站点预设的 mock-CDP 守护进程与 CLI 集成测试套件 ([c3d07fc](https://github.com/litingyes/manual-browser/commit/c3d07fcc649c97f51585818b5224e05641fdf928))
+- **preset：** 补充 `explicit_pace` 重启持久化校验并将事件等待改为轮询 ([e941e53](https://github.com/litingyes/manual-browser/commit/e941e53784aef4743fb046c393818ba6c00efc13))
+- 统一 `rustfmt` 格式并清理 `clippy::bool_assert_comparison` 告警 ([f0a2ce5](https://github.com/litingyes/manual-browser/commit/f0a2ce5fcf42206afd591446513614252c0e47fa))
+
+**完整变更对比**：https://github.com/litingyes/manual-browser/compare/v0.1.1...v0.2.0
+
 ## [v0.1.1] - 2026-12-29
 
 > 真实 Chrome 可靠性补丁版本：集中修复 CDP 发现、跨域 OOPIF 嵌套、命中检测滚动偏移、被遮挡窗口输入恢复、页面导航 settle 与 `screenshot --annotate` 标注精度，并上线交互式中英双语更新日志页面及发布前置校验 Skill。
