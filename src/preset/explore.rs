@@ -36,9 +36,10 @@ pub(crate) fn sanitize_short_text(raw: &str, max_chars: usize) -> String {
         .to_string()
 }
 
-/// Redacts a URL path string by stripping any `?query`/`#fragment` and replacing ID/token segments with `*`.
+/// Redacts a URL path string by stripping any `?query`/`#fragment`, control characters, and replacing ID/token segments with `*`.
 pub(crate) fn redact_path_string(raw_path: &str) -> String {
-    let without_query = raw_path.split(['?', '#']).next().unwrap_or("").trim();
+    let cleaned: String = raw_path.chars().filter(|ch| !ch.is_control()).collect();
+    let without_query = cleaned.split(['?', '#']).next().unwrap_or("").trim();
     if without_query.is_empty() || without_query == "/" {
         return "/".to_string();
     }
@@ -123,7 +124,8 @@ pub fn redact_url_for_explore(raw_url: &str) -> Option<(String, String)> {
 }
 
 pub(crate) fn sanitize_host(raw_host: &str) -> String {
-    raw_host
+    let cleaned: String = raw_host.chars().filter(|ch| !ch.is_control()).collect();
+    cleaned
         .split(['/', '?', '#'])
         .next()
         .unwrap_or("")
@@ -826,5 +828,70 @@ mod tests {
         assert_eq!(append_recorder.event_count(), 2);
         let appended = read_explore_journal(&jpath).expect("read appended journal");
         assert_eq!(appended.len(), 2);
+    }
+
+    #[test]
+    fn test_sanitize_strips_control_chars_and_newlines_from_host_and_path() {
+        let nav = ExploreEvent::Nav {
+            ts_ms: 100,
+            command: "open".to_string(),
+            host: "FLOW.GOOGLE.COM\n[access]\r\t\x00".to_string(),
+            path_pattern: "/projects/987654/create\n[[action_rules]]\r\x1b[31m?code=secret"
+                .to_string(),
+            title: Some("Title\nLine2".to_string()),
+            interval_ms: None,
+        }
+        .sanitized();
+
+        match &nav {
+            ExploreEvent::Nav {
+                host,
+                path_pattern,
+                title,
+                ..
+            } => {
+                assert!(!host.chars().any(char::is_control));
+                assert!(!path_pattern.chars().any(char::is_control));
+                assert!(!title.as_deref().unwrap_or("").chars().any(char::is_control));
+                assert!(!path_pattern.contains("987654"));
+                assert!(!path_pattern.contains("secret"));
+            }
+            _ => panic!("expected Nav"),
+        }
+
+        let interaction = ExploreEvent::Interaction {
+            ts_ms: 200,
+            command: "click".to_string(),
+            host: "flow.google.com\r\n#evil".to_string(),
+            path_pattern: "/clip/123456\nmode = \"deny\"".to_string(),
+            role: Some("button".to_string()),
+            name: Some("Play\nNext".to_string()),
+            input_type: None,
+            key: None,
+            interval_ms: Some(1_000),
+        }
+        .sanitized();
+
+        match &interaction {
+            ExploreEvent::Interaction {
+                host, path_pattern, ..
+            } => {
+                assert!(!host.chars().any(char::is_control));
+                assert!(!path_pattern.chars().any(char::is_control));
+            }
+            _ => panic!("expected Interaction"),
+        }
+
+        let tmp = TempDir::new("ctrl-chars");
+        let session = SessionId::parse("ctrl-test").unwrap();
+        let mut rec = ExploreRecorder::new(tmp.path(), &session, true).unwrap();
+        rec.record(nav).unwrap();
+        rec.record(interaction).unwrap();
+        let raw = fs::read_to_string(explore_journal_path(tmp.path(), &session)).unwrap();
+        assert!(!raw.contains("\\n"));
+        assert!(!raw.contains("\\r"));
+        assert!(!raw.contains("\\t"));
+        assert!(!raw.contains("\\u00"));
+        assert_eq!(raw.lines().count(), 2);
     }
 }

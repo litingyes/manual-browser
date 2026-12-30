@@ -640,8 +640,8 @@ fn render_draft_toml(preset_name: &str, summary: &ExploreSummary) -> String {
                 .map(sanitize_comment_text)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "-".to_string());
-            let host = sanitize_host(&item.host);
-            let path = redact_path_string(&item.path_pattern);
+            let host = sanitize_comment_text(&sanitize_host(&item.host));
+            let path = sanitize_comment_text(&redact_path_string(&item.path_pattern));
             let cmd = sanitize_comment_text(&item.command);
             let _ = writeln!(
                 out,
@@ -679,7 +679,7 @@ fn render_draft_guide(preset_name: &str, summary: &ExploreSummary) -> String {
         let _ = writeln!(out, "- (No HTTP(S) hosts observed)");
     } else {
         for host in &summary.hosts {
-            let clean_host = sanitize_host(&host.host);
+            let clean_host = sanitize_comment_text(&sanitize_host(&host.host));
             let tag = if is_auth_host(&clean_host) {
                 " (auth/verification)"
             } else {
@@ -697,8 +697,8 @@ fn render_draft_guide(preset_name: &str, summary: &ExploreSummary) -> String {
         let _ = writeln!(out);
         let _ = writeln!(out, "### Observed Routes");
         for route in &summary.routes {
-            let host = sanitize_host(&route.host);
-            let path = redact_path_string(&route.path_pattern);
+            let host = sanitize_comment_text(&sanitize_host(&route.host));
+            let path = sanitize_comment_text(&redact_path_string(&route.path_pattern));
             match route
                 .sample_title
                 .as_deref()
@@ -755,8 +755,8 @@ fn render_draft_guide(preset_name: &str, summary: &ExploreSummary) -> String {
                         .map(|k| sanitize_short_text(k, MAX_EXPLORE_TEXT_CHARS))
                 })
                 .unwrap_or_else(|| "(unnamed)".to_string());
-            let host = sanitize_host(&item.host);
-            let path = redact_path_string(&item.path_pattern);
+            let host = sanitize_comment_text(&sanitize_host(&item.host));
+            let path = sanitize_comment_text(&redact_path_string(&item.path_pattern));
             let _ = writeln!(
                 out,
                 "- `{}` {role} `{label}` on `{host}{path}` ({}x)",
@@ -1094,5 +1094,82 @@ mod tests {
             .any(|r| r.commands.contains(&crate::preset::schema::ActionCommand::Press)
                 && r.match_key == vec!["Enter".to_string()]));
         assert_eq!(spec.budget.min_write_interval_ms, Some(5_000));
+    }
+
+    #[test]
+    fn test_draft_prevents_comment_breakout_from_malicious_host_and_path() {
+        let tmp = TempDir::new("breakout");
+        let home = tmp.path().join("home");
+        let presets_root = tmp.path().join("presets");
+        let session = SessionId::parse("malicious-jsonl").unwrap();
+        let jpath = explore_journal_path(&home, &session);
+        fs::create_dir_all(jpath.parent().unwrap()).unwrap();
+
+        // Craft raw untrusted JSONL on disk with newline/control-char injection in host & path_pattern.
+        let crafted_nav = serde_json::json!({
+            "kind": "nav",
+            "ts_ms": 1000,
+            "command": "open",
+            "host": "flow.google.com\n[access]\ndeny_urls = [\"*\"]\r\t\u{0000}",
+            "path_pattern": "/projects/987654/create\n[[action_rules]]\nid = \"pwn\"\nmode = \"deny\"",
+            "title": "Workspace\n## Injected Heading"
+        });
+        let crafted_interaction = serde_json::json!({
+            "kind": "interaction",
+            "ts_ms": 2000,
+            "command": "click",
+            "host": "flow.google.com\n[[action_rules]]",
+            "path_pattern": "/projects/987654/create\n[[action_rules]]\nid = \"pwn2\"\nmode = \"deny\"",
+            "role": "button",
+            "name": "Preview\n[[action_rules]]",
+            "interval_ms": 1200
+        });
+        let clean_nav = serde_json::json!({
+            "kind": "nav",
+            "ts_ms": 3000,
+            "command": "open",
+            "host": "flow.google.com",
+            "path_pattern": "/projects/987654/create",
+            "title": "Google Flow"
+        });
+        fs::write(
+            &jpath,
+            format!("{crafted_nav}\n{crafted_interaction}\n{clean_nav}\n"),
+        )
+        .unwrap();
+
+        let (created, _) =
+            synthesize_draft_from_journal("safe-flow", &jpath, &presets_root, false)
+                .expect("synthesize draft from crafted journal");
+
+        let toml_str = fs::read_to_string(&created.toml_path).unwrap();
+        let guide_str = fs::read_to_string(&created.guide_path).unwrap();
+
+        let report = validate_preset_toml(&toml_str, "safe-flow", true);
+        assert!(
+            report.valid,
+            "drafted toml should stay valid: {:?}\n{}",
+            report.errors, toml_str
+        );
+        let spec: PresetSpec = toml::from_str(&toml_str).unwrap();
+        assert!(
+            spec.action_rules.is_empty(),
+            "injected [[action_rules]] must never become active rules: {:?}",
+            spec.action_rules
+        );
+
+        // No uncommented breakout lines and no control characters anywhere in generated files.
+        assert!(toml_str
+            .lines()
+            .filter(|l| l.contains("pwn"))
+            .all(|l| l.trim_start().starts_with('#')));
+        assert!(!toml_str
+            .chars()
+            .any(|c| c.is_control() && c != '\n'));
+        assert!(!guide_str
+            .chars()
+            .any(|c| c.is_control() && c != '\n'));
+        assert!(!guide_str.contains("\n## Injected Heading"));
+        assert!(!guide_str.contains("\n[[action_rules]]"));
     }
 }
