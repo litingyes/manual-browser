@@ -66,10 +66,10 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 ### 标签页与会话生命周期（零延迟）
 
 - `tab list` —— 列出当前会话拥有的活跃标签页。
-- `tab new [url]` —— 新建会话自有标签页（接入外部 Chrome 时使用 `newWindow: true`）并锁定为当前目标。
-- `tab use <targetId|index>` —— 切换到 `tab list` 中的指定自有 `targetId` 或序号。
+- `tab new [url] [--focus]` —— 在共享的专用 `manual-browser` 窗口中新建会话自有标签页（默认后台静默打开，传入 `--focus` 才切至前台）并锁定为当前目标。
+- `tab use <targetId|index> [--focus]` —— 切换到 `tab list` 中的指定自有 `targetId` 或序号（默认不抢焦点，传入 `--focus` 才切至前台）。
 - `tab close [targetId]` —— 关闭指定自有标签页（默认关闭当前锁定标签页）。
-- `status` —— 查看守护进程 PID、版本、连接模式、节奏预设、注意力状态、`target_id`、`last_url`、`seed` 与光标坐标 `(x, y)`。若会话未运行，绝不冷启动守护进程。
+- `status` —— 查看守护进程 PID、版本、连接模式、节奏预设、注意力状态、`target_id`、可选 `window_id`、`last_url`、`seed` 与光标坐标 `(x, y)`。若会话未运行，绝不冷启动守护进程。
 - `close [--all] [--keep-tab]` —— 关闭当前会话（`--all` 关闭所有活跃会话）；`--keep-tab`（不可与 `--all` 合用）可在分离时保留外部 Chrome 中的自有标签页。若会话未运行，绝不冷启动守护进程。
 
 ### 站点预设与探索日志

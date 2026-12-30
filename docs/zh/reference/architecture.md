@@ -21,7 +21,8 @@ description: 进程架构、客户端–守护进程 IPC 生命周期、零 Runt
 - **状态目录布局（`$MANUAL_BROWSER_HOME`）：**
   - `sessions/<session>/daemon.sock`（macOS/Linux `0600` 权限 Unix 套接字；路径超过 `SUN_LEN` 时自动哈希回退至 `$MANUAL_BROWSER_HOME/s/<hash>.sock` 或临时目录）或 `daemon.endpoint.json`（Windows `127.0.0.1:<port>` + 256 位随机鉴权令牌）。
   - `sessions/<session>/daemon.lock` 与 `sessions/<session>/daemon.ready`（冷启动并发与就绪协调）。
-  - `sessions/<session>/daemon.meta.json`（PID、二进制版本、连接模式、WS 地址、`owned_targets`、当前 `target_id`、`last_url`、节奏预设、`explicit_pace`、随机种子、自有 Chrome PID、预设绑定、`handoff_pending` 与 `exploring` 状态）。
+  - `sessions/<session>/daemon.meta.json`（PID、二进制版本、连接模式、WS 地址、`window_id`、`owned_targets`、当前 `target_id`、`last_url`、节奏预设、`explicit_pace`、随机种子、自有 Chrome PID、预设绑定、`handoff_pending` 与 `exploring` 状态）。
+  - `state/external-windows.json`（及 `state/external-windows.lock`；以 `sha256(ws_url)` 记录外部 Chrome 共享专用窗口的锚点标签页，绝不落盘原始 `ws_url` 密钥）。
   - `presets/<name>/`（用户级站点预设，会被项目级 `<repo>/.manual-browser/presets/<name>/` 覆盖）。
   - `state/presets/<name>--<scope-hash>.json`（及 `.lock` 跨进程滚动写入/冷却账本；`--isolated` 与 `persist_windows = false` 仅保留在内存）。
   - `explore/<session>.jsonl`（脱敏探索日志，Unix 上目录 `0700`、文件 `0600`）。
@@ -50,7 +51,7 @@ description: 进程架构、客户端–守护进程 IPC 生命周期、零 Runt
 
 - **允许的 CDP 域：** `Target`、`Page`、`Accessibility`、`DOM`、`Input`、`Network`、`Emulation`、`Browser`。
 - **严禁调用：** 任何 `Runtime.*` 方法（如 `Runtime.enable`、`Runtime.evaluate`）以及 `Page.addScriptToEvaluateOnNewDocument` 都会在发送前被拦截。
-- **不强行开启焦点伪装：** 默认不调用 `Emulation.setFocusEmulationEnabled(true)`；通过 `newWindow: true` 打开独立窗口，使页面天然处于真实可见状态。
+- **不强行开启焦点伪装：** 默认不调用 `Emulation.setFocusEmulationEnabled(true)`；通过单一共享专用窗口保持自动化页面可见，同时不打扰个人窗口。
 - **尽力关闭自动化标识：** 尝试调用 `Emulation.setAutomationOverride { enabled: false }`（旧版不支持 `-32601` 时安全忽略）。
 
 ---
@@ -68,7 +69,7 @@ description: 进程架构、客户端–守护进程 IPC 生命周期、零 Runt
 3. **两阶段命中校验（`DOM.getNodeForLocation`）：**
    - 第一阶段在父会话坐标系（含各会话滚动偏移）校验，确保外层页面没有浮层挡住 `<iframe>` 宿主元素。
    - 第二阶段在元素所属子会话的帧内坐标系（含各会话滚动偏移）校验，确认命中节点就是目标元素或其后代。
-4. **顶层统一输入分发与遮挡唤醒：** `CdpInputDriver` 始终以顶层视口坐标向主页面会话发送鼠标事件，由 Chromium 输入路由器跨 OOPIF 边界精确分发，同时保持单一连续虚拟光标状态。若 `mouseMoved` 或 `mouseWheel` 因窗口被遮挡或最小化而超时，驱动会调用 `Page.bringToFront` 并重试一次，仍失败时返回 `connect_timeout`。
+4. **顶层统一输入分发与卡死单次唤醒：** `CdpInputDriver` 始终以顶层视口坐标向主页面会话发送鼠标事件，由 Chromium 输入路由器跨 OOPIF 边界精确分发，同时保持单一连续虚拟光标状态。`screenshot`、`tab new` 与 `tab use` 默认不主动抢焦点（可用 `--focus` 显式切到前台）；仅当 `screenshot`、`mouseMoved` 或 `mouseWheel` 因窗口被遮挡或最小化而真正卡死超时时，每条命令最多调用一次 `Page.bringToFront` 并重试一次，仍失败时返回 `connect_timeout`。
 
 ---
 

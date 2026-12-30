@@ -12,7 +12,7 @@ description: 四种互斥的 Chrome 连接模式、仅限自有标签页隐私�
 
 | 模式 | 参数 | Chrome 归属 | 标签页行为 |
 | --- | --- | --- | --- |
-| **默认（复用本地 Chrome）** | *(无)* | 外部进程拥有 | 读取 `DevToolsActivePort` 连接；通过 `newWindow: true` 创建独立窗口 |
+| **默认（复用本地 Chrome）** | *(无)* | 外部进程拥有 | 读取 `DevToolsActivePort` 连接；跨会话/标签页共享同一个独立窗口（后续标签页使用 `background: true`） |
 | **持久化隔离配置** | `--profile <name\|path>` | 守护进程拥有 | 使用指定 `--user-data-dir` 启动 Chrome；`close` 或空闲超时后关闭 |
 | **临时隔离配置** | `--isolated` | 守护进程拥有 | 使用临时 `--user-data-dir` 启动 Chrome；`close` 后自动删除目录 |
 | **显式 CDP 端点** | `--cdp <port\|url>` | 外部进程拥有 | 直接连接 `ws://`/`wss://`，或从端口/`http://` 查询 `/json/version` |
@@ -58,7 +58,8 @@ description: 四种互斥的 Chrome 连接模式、仅限自有标签页隐私�
 
 接入运行中的本地 Chrome 或外部 `--cdp` 端点时：
 
-- **独立窗口（`newWindow: true`）：** 通过 `Target.createTarget { url: "about:blank", newWindow: true }` 创建独立自动化窗口，既不打扰用户当前窗口的标签页，也能让页面保持真实的 `document.visibilityState === "visible"`。
+- **共享单一独立窗口：** 接入外部 Chrome（默认模式 / `--cdp`）时，`manual-browser` 最多创建**一个**独立自动化窗口（`Target.createTarget { url: "about:blank", newWindow: true }`），并以 `sha256(ws_url)` 为键将窗口锚点记录在 `$MANUAL_BROWSER_HOME/state/external-windows.json`（绝不落盘原始 `ws_url` 密钥）。后续 `tab new`、其他 `--session` 以及 `close --keep-tab` 后的新会话都会通过 `newWindow: false, background: true` 配合 `Browser.getWindowForTarget` 校验复用同一个窗口；若 Chrome 意外把新标签页塞进了你的个人窗口，守护进程会立即关闭误开标签页、激活一次专用窗口锚点并重试。
+- **最小化抢焦点：** `tab new`、`tab use` 与 `screenshot` 默认均在后台静默执行（如需切到前台可显式传入 `tab new --focus` / `tab use --focus`）。仅当 `screenshot` 静默探测或鼠标/滚轮输入真正卡死超时时，才会最多触发一次 `Page.bringToFront` 唤醒渲染器。
 - **仅限自有标签页：** 所有由 `manual-browser` 创建的 `targetId` 都会记录在 `daemon.meta.json` 的 `owned_targets` 中。`tab list`、`tab use` 与 `tab close` 仅能查看和操作 `owned_targets`，用户的个人标签页永不暴露；尝试访问非自有标签页会返回 `tab_not_owned`。
 - **严格锁定（`tab_gone`）：** 若已锁定的标签页被外部关闭，后续页面命令不会静默跳转到其他标签页，而是返回 `tab_gone`（附带 `targetId` 与 `lastUrl`）。此时可通过 `tab new`、`tab use <ownedId>` 或 `close` 恢复。
 - **安全退出：** `close` 仅关闭 `owned_targets`（不会退出你的个人 Chrome）。传入 `close --keep-tab` 可在分离守护进程的同时保留外部 Chrome 中的自有标签页。

@@ -66,10 +66,10 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 ### Tabs & Lifecycle (Zero Delay)
 
 - `tab list` — List live tabs owned by the current session.
-- `tab new [url]` — Open a new owned tab (using `newWindow: true` when attached to external Chrome) and pin it.
-- `tab use <targetId|index>` — Switch the pinned tab to an owned `targetId` or index from `tab list`.
+- `tab new [url] [--focus]` — Open a new owned tab in the shared dedicated `manual-browser` window (background by default; pass `--focus` to bring it forward) and pin it.
+- `tab use <targetId|index> [--focus]` — Switch the pinned tab to an owned `targetId` or index from `tab list` without stealing focus unless `--focus` is set.
 - `tab close [targetId]` — Close an owned tab (defaults to the active pinned tab).
-- `status` — Show active daemon PID, version, connection mode, pace, attention state, pinned `target_id`, `last_url`, `seed`, and cursor `(x, y)`. Never cold-spawns a daemon if no session is running.
+- `status` — Show active daemon PID, version, connection mode, pace, attention state, pinned `target_id`, optional `window_id`, `last_url`, `seed`, and cursor `(x, y)`. Never cold-spawns a daemon if no session is running.
 - `close [--all] [--keep-tab]` — Close the current session (or all active sessions with `--all`). Pass `--keep-tab` (without `--all`) to leave externally owned tabs open when detaching. Never cold-spawns a daemon if no session is running.
 
 ### Site Presets & Exploration

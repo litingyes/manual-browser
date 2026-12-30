@@ -12,7 +12,7 @@ Passing more than one of `--profile`, `--isolated`, or `--cdp` fails immediately
 
 | Mode | Flag | Chrome Ownership | Tab Behavior |
 | --- | --- | --- | --- |
-| **Default (Live Chrome)** | *(none)* | Externally owned | Attaches via `DevToolsActivePort`; opens a dedicated window (`newWindow: true`) |
+| **Default (Live Chrome)** | *(none)* | Externally owned | Attaches via `DevToolsActivePort`; shares one dedicated window across sessions/tabs (`background: true` for extra tabs) |
 | **Persistent Profile** | `--profile <name\|path>` | Daemon owned | Launches Chrome with `--user-data-dir`; closed on `close` or idle shutdown |
 | **Ephemeral Isolated** | `--isolated` | Daemon owned | Launches Chrome with a temporary `--user-data-dir`; deleted on `close` |
 | **Explicit CDP** | `--cdp <port\|url>` | Externally owned | Connects to `ws://`/`wss://` directly or resolves `/json/version` from HTTP/port |
@@ -58,7 +58,8 @@ Uses `~/.manual-browser/tmp/<session>-<uuid>` as `--user-data-dir` and deletes i
 
 When attached to your live Chrome or an external `--cdp` endpoint:
 
-- **Dedicated Window:** `manual-browser` opens a new window via `Target.createTarget { url: "about:blank", newWindow: true }` so your personal window and tabs remain untouched while `document.visibilityState` stays `"visible"`.
+- **Single Shared Dedicated Window:** On external Chrome (`default` / `--cdp`), `manual-browser` creates at most **one** dedicated automation window (`Target.createTarget { url: "about:blank", newWindow: true }`) and records its hashed browser key (`sha256(ws_url)`) and anchor IDs in `$MANUAL_BROWSER_HOME/state/external-windows.json`. Follow-up `tab new` calls, additional `--session`s, and restarts after `close --keep-tab` reuse that same window via background tabs (`newWindow: false, background: true`) verified with `Browser.getWindowForTarget`—never cluttering your personal Chrome windows or spawning extra windows. If Chrome redirects a new tab into a personal window, `manual-browser` immediately closes the stray tab, focuses the dedicated window anchor once, and retries.
+- **Minimal Focus Stealing:** `tab new`, `tab use`, and `screenshot` run silently in the background by default (`tab new --focus` / `tab use --focus` opt in to bringing a tab forward). Only when a silent `screenshot` probe or pointer/wheel event genuinely stalls does `manual-browser` issue `Page.bringToFront` **at most once** to wake the compositor.
 - **Owned-Tabs-Only Visibility:** Every created `targetId` is recorded in `owned_targets` inside `daemon.meta.json`. Commands like `tab list`, `tab use`, and `tab close` only inspect and operate on `owned_targets`—your personal Chrome tabs are never listed or modified. Trying to target a non-owned tab returns `tab_not_owned`.
 - **Strict Tab Pinning (`tab_gone`):** If the pinned tab is closed externally, `manual-browser` does not silently switch to another tab. Subsequent page commands return `tab_gone` (with `targetId` and `lastUrl`), and you can recover with `tab new`, `tab use <ownedId>`, or `close`.
 - **Detaching Safely:** `close` closes only owned tabs (and never terminates your personal Chrome). Pass `close --keep-tab` to detach the daemon while leaving externally owned tabs open.

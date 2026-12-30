@@ -21,7 +21,8 @@ description: Process architecture, client-daemon IPC lifecycle, clean zero-Runti
 - **State Layout (`$MANUAL_BROWSER_HOME`):**
   - `sessions/<session>/daemon.sock` (macOS/Linux `0600` Unix socket; automatically hashes to `$MANUAL_BROWSER_HOME/s/<hash>.sock` or temp dir when the path exceeds `SUN_LEN`) or `daemon.endpoint.json` (Windows `127.0.0.1:<port>` + 256-bit random token).
   - `sessions/<session>/daemon.lock` and `sessions/<session>/daemon.ready` (cold-start coordination).
-  - `sessions/<session>/daemon.meta.json` (PID, binary version, connection mode, WS URL, `owned_targets`, active `target_id`, `last_url`, pace, `explicit_pace`, seed, owned Chrome PID, preset binding, `handoff_pending`, and `exploring` state).
+  - `sessions/<session>/daemon.meta.json` (PID, binary version, connection mode, WS URL, `window_id`, `owned_targets`, active `target_id`, `last_url`, pace, `explicit_pace`, seed, owned Chrome PID, preset binding, `handoff_pending`, and `exploring` state).
+  - `state/external-windows.json` (and `state/external-windows.lock`; maps `sha256(ws_url)` to the single shared dedicated window anchor targets for external Chrome, never storing raw `ws_url` secrets).
   - `presets/<name>/` (user-global site presets shadowed by `<repo>/.manual-browser/presets/<name>/`).
   - `state/presets/<name>--<scope-hash>.json` (and `.lock` for cross-process rolling write/cooldown ledgers; skipped for `--isolated` and `persist_windows = false`).
   - `explore/<session>.jsonl` (privacy-safe exploration journal with `0700` dir / `0600` file permissions on Unix).
@@ -50,7 +51,7 @@ Every outbound CDP call passes through `CdpClient::send()`, which enforces `vali
 
 - **Allowed CDP domains:** `Target`, `Page`, `Accessibility`, `DOM`, `Input`, `Network`, `Emulation`, `Browser`.
 - **Blocked:** Any `Runtime.*` method (`Runtime.enable`, `Runtime.evaluate`, etc.) and `Page.addScriptToEvaluateOnNewDocument` are rejected before touching the wire.
-- **No Forced Focus Emulation:** `Emulation.setFocusEmulationEnabled(true)` is omitted so background/visible window state remains natural (`newWindow: true` keeps the dedicated automation window genuinely visible).
+- **No Forced Focus Emulation:** `Emulation.setFocusEmulationEnabled(true)` is omitted so background/visible window state remains natural (a single shared dedicated window keeps automation tabs visible without touching personal windows).
 - **Best-Effort Override:** Calls `Emulation.setAutomationOverride { enabled: false }` (ignoring `-32601 Method not found`).
 
 ---
@@ -68,7 +69,7 @@ Every outbound CDP call passes through `CdpClient::send()`, which enforces `vali
 3. **Two-Stage Hit-Test (`DOM.getNodeForLocation`):**
    - Stage 1 checks parent sessions at parent-relative coordinates (incorporating per-session scroll offsets) to ensure no outer overlay covers the `<iframe>` owner element.
    - Stage 2 checks the target's owning `session_id` at frame-local coordinates (incorporating per-session scroll offsets) to verify the target node (or descendant) receives the hit.
-4. **Top-Level Input Routing & Occlusion Recovery:** `CdpInputDriver` dispatches pointer events to the main page session in top-level CSS viewport coordinates; Chromium's input router delivers events across OOPIF boundaries while preserving a single continuous virtual cursor. If `mouseMoved` or `mouseWheel` stalls on an occluded or minimized window, the driver issues `Page.bringToFront` and retries once before surfacing `connect_timeout`.
+4. **Top-Level Input Routing & Stall-Only Wake:** `CdpInputDriver` dispatches pointer events to the main page session in top-level CSS viewport coordinates; Chromium's input router delivers events across OOPIF boundaries while preserving a single continuous virtual cursor. `screenshot`, `tab new`, and `tab use` avoid upfront focus stealing (use `--focus` to opt in). If `screenshot`, `mouseMoved`, or `mouseWheel` genuinely stalls on an occluded or minimized window, recovery issues `Page.bringToFront` **at most once** per command and retries once before surfacing `connect_timeout`.
 
 ---
 

@@ -17,7 +17,7 @@ Prefer `--json` for structured machine output (`{ ok, data, meta }` / `{ ok: fal
 
 ## Chrome Connection Modes
 
-- **Default (no flags)**: attaches to your running local Chrome via `chrome://inspect/#remote-debugging` (`DevToolsActivePort`) and opens a dedicated owned tab/window without touching personal tabs.
+- **Default (no flags)**: attaches to your running local Chrome via `chrome://inspect/#remote-debugging` (`DevToolsActivePort`) and shares a single dedicated `manual-browser` window across tabs/sessions (creating background tabs by default without touching personal tabs; use `tab new --focus` / `tab use --focus` to bring a tab forward).
 - **`--profile <name|path>`**: launches an isolated local Chrome instance with a persistent profile directory.
 - **`--isolated`**: launches an ephemeral Chrome profile cleaned up on `close`.
 - **`--cdp <port|url>`**: connects to an explicit CDP endpoint.

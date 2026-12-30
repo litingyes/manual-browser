@@ -70,7 +70,7 @@ Chrome 136+ 会忽略默认用户数据目录上的 `--remote-debugging-port` �
 Waiting for Chrome remote debugging approval dialog...
 ```
 
-确认后，`manual-browser` 会通过 `newWindow: true` 打开一个独立的自动化窗口并锁定其 `targetId`，不会干扰你原有的个人标签页。
+确认后，`manual-browser` 会创建并复用同一个独立自动化窗口（后续 `tab new`、多会话与 `close --keep-tab` 重启均自动共享该窗口），并锁定其 `targetId`，不会干扰你原有的个人标签页。
 
 ---
 
@@ -123,7 +123,7 @@ manual-browser --json snapshot -i
 
 - **`chrome_remote_debugging_disabled`：** 在 Chrome 打开 `chrome://inspect/#remote-debugging` 并开启远程调试，确认 Chrome 正在运行后重新执行 `manual-browser doctor`；或改用 `--isolated` / `--profile <name>`。
 - **授权弹窗阻塞连接：** 请留意 Chrome 弹出的远程调试授权提示；如需更长等待时间可传入 `--connect-timeout <ms>`。
-- **macOS 上 Chrome 窗口最小化或被遮挡：** 隐藏窗口会暂停渲染帧并可能阻塞合成鼠标/滚轮输入。`manual-browser` 会自动执行一次 `Page.bringToFront` 尝试唤醒；若仍超时，请将 Chrome 窗口切回当前桌面空间后重试。
+- **macOS 上 Chrome 窗口最小化或被遮挡：** 隐藏窗口会暂停渲染帧并可能阻塞截图或合成鼠标/滚轮输入。`manual-browser` 默认静默执行，仅在真正卡死超时时最多触发一次 `Page.bringToFront` 唤醒；若仍超时，请将 Chrome 窗口切回当前桌面空间后重试。
 
 ---
 

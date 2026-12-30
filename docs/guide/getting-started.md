@@ -70,7 +70,7 @@ When `manual-browser` connects for the first time, Chrome displays a remote debu
 Waiting for Chrome remote debugging approval dialog...
 ```
 
-Once approved, `manual-browser` opens a dedicated automation window (`newWindow: true`) and pins its `targetId`, leaving your personal tabs untouched.
+Once approved, `manual-browser` opens a single shared dedicated automation window (reused across `tab new`, multiple sessions, and `close --keep-tab` restarts) and pins its `targetId`, leaving your personal tabs untouched.
 
 ---
 
@@ -123,7 +123,7 @@ manual-browser --json snapshot -i
 
 - **`chrome_remote_debugging_disabled`:** Enable remote debugging at `chrome://inspect/#remote-debugging`, confirm Chrome is running, and re-run `manual-browser doctor`. Or switch to `--isolated` / `--profile <name>`.
 - **Approval dialog stalls connection:** Look for Chrome's remote debugging confirmation prompt. If you miss it or need longer, pass `--connect-timeout <ms>`.
-- **Minimized or occluded Chrome window (macOS):** Hidden Chrome windows suspend rendering frames and can stall synthetic pointer/wheel input. `manual-browser` automatically tries `Page.bringToFront` once; if a command still times out, bring the Chrome window onto the active Space and retry.
+- **Minimized or occluded Chrome window (macOS):** Hidden Chrome windows suspend rendering frames and can stall screenshots or synthetic pointer/wheel input. `manual-browser` attempts operations silently first and tries `Page.bringToFront` **at most once** when a command genuinely stalls; if it still times out, bring the Chrome window onto the active Space and retry.
 
 ---
 
