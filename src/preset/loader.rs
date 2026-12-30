@@ -224,6 +224,11 @@ pub fn load_preset_by_name(
     .with_hint("Run `manual-browser preset list` to inspect available presets."))
 }
 
+/// Returns `true` if `path` exists or is a symlink (including broken symlinks).
+pub fn is_symlink_or_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
 /// Loads and compiles a preset from a concrete preset directory.
 pub fn load_preset_from_dir(dir: &Path, source: PresetSource) -> Result<LoadedPresetHandle, AppError> {
     let dir_name = dir
@@ -237,7 +242,7 @@ pub fn load_preset_from_dir(dir: &Path, source: PresetSource) -> Result<LoadedPr
         })?;
     let expected_name = PresetName::parse(dir_name)?;
 
-    if !dir.exists() {
+    if !is_symlink_or_exists(dir) {
         return Err(AppError::new(
             ErrorCode::PresetNotFound,
             format!("preset directory {} does not exist", dir.display()),
@@ -343,11 +348,14 @@ fn scan_presets_root(
 
     for item in read_dir.flatten() {
         let path = item.path();
+        let dir_name = item.file_name().to_string_lossy().into_owned();
+        if dir_name.starts_with('.') {
+            continue;
+        }
         if !path.is_dir() {
             continue;
         }
 
-        let dir_name = item.file_name().to_string_lossy().into_owned();
         if !seen.insert(dir_name.clone()) {
             continue;
         }
@@ -692,5 +700,35 @@ domains = [{domains_toml}]
         assert_eq!(entries[1].name, "alpha");
         assert!(entries[1].compiled.is_some());
         assert!(entries[1].error.is_none());
+    }
+
+    #[test]
+    fn test_scan_ignores_dot_and_temp_dirs_and_detects_broken_symlink() {
+        let tmp = TempDir::new("hidden-symlink");
+        let mb_home = tmp.path().join("mb-home");
+        let user_presets = mb_home.join("presets");
+        fs::create_dir_all(&user_presets).unwrap();
+
+        fs::create_dir_all(user_presets.join(".tmp-install-abc123")).unwrap();
+        fs::create_dir_all(user_presets.join(".tmp-backup-def456")).unwrap();
+        fs::create_dir_all(user_presets.join(".hidden")).unwrap();
+        write_preset_files(
+            &user_presets,
+            "valid-site",
+            &valid_toml("valid-site", &["valid.example.com"], "valid"),
+            None,
+        );
+
+        let entries = discover_presets(None, &mb_home);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "valid-site");
+
+        #[cfg(unix)]
+        {
+            let broken_link = user_presets.join("dangling");
+            std::os::unix::fs::symlink(tmp.path().join("does-not-exist"), &broken_link).unwrap();
+            assert!(!broken_link.exists());
+            assert!(is_symlink_or_exists(&broken_link));
+        }
     }
 }

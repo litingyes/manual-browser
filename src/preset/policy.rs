@@ -967,6 +967,166 @@ fn rule_matches_target(
     true
 }
 
+/// Non-short-circuiting URL policy hit reported by live preset verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveUrlSignalHit {
+    pub scope: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    pub url: String,
+}
+
+/// Non-short-circuiting AX text handoff hit reported by live preset verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveTextSignalHit {
+    pub scope: String,
+    pub kind: String,
+    pub pattern: String,
+    pub sample: String,
+}
+
+/// Lightweight read-only AX element descriptor (`role`, `name` only — never `value`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveAxElement {
+    pub role: String,
+    pub name: String,
+}
+
+/// Collects every matching URL rule across the main frame (strict) and subframes/OOPIFs (non-strict).
+pub fn audit_url_signals(
+    compiled: &CompiledPreset,
+    main_url: &str,
+    subframe_urls: &[String],
+) -> Vec<LiveUrlSignalHit> {
+    let mut hits = Vec::new();
+    if !main_url.trim().is_empty() {
+        if let Some(sig) = classify_url_signal(compiled, main_url, true) {
+            hits.push(url_signal_to_hit("main", sig));
+        }
+    }
+    for sub in subframe_urls {
+        if let Some(sig) = classify_url_signal(compiled, sub, false) {
+            hits.push(url_signal_to_hit("subframe", sig));
+        }
+    }
+    hits
+}
+
+fn url_signal_to_hit(scope: &str, signal: UrlSignal) -> LiveUrlSignalHit {
+    match signal {
+        UrlSignal::DenyUrl { pattern, url } => LiveUrlSignalHit {
+            scope: scope.to_string(),
+            kind: "deny_url".to_string(),
+            pattern: Some(pattern),
+            url,
+        },
+        UrlSignal::DisallowedScheme { url } => LiveUrlSignalHit {
+            scope: scope.to_string(),
+            kind: "disallowed_scheme".to_string(),
+            pattern: None,
+            url,
+        },
+        UrlSignal::DomainNotAllowed { host, url } => LiveUrlSignalHit {
+            scope: scope.to_string(),
+            kind: "domain_not_allowed".to_string(),
+            pattern: Some(host),
+            url,
+        },
+        UrlSignal::HandoffUrl { pattern, url } => LiveUrlSignalHit {
+            scope: scope.to_string(),
+            kind: "handoff_url".to_string(),
+            pattern: Some(pattern),
+            url,
+        },
+    }
+}
+
+/// Collects every matching `handoff_text_patterns` and `handoff_text_regex` hit across main and subframes.
+pub fn audit_text_signals(
+    compiled: &CompiledPreset,
+    main_ax_texts: &[String],
+    subframe_ax_texts: &[String],
+) -> Vec<LiveTextSignalHit> {
+    let mut hits = Vec::new();
+    let mut seen = HashSet::new();
+    for (scope, texts) in [("main", main_ax_texts), ("subframe", subframe_ax_texts)] {
+        for raw_text in texts {
+            if raw_text.trim().is_empty() {
+                continue;
+            }
+            let lowered = raw_text.to_lowercase();
+            for pat in &compiled.handoff_text_patterns {
+                if lowered.contains(pat.to_lowercase().as_str()) {
+                    let sample = truncate_target_name(raw_text);
+                    let key = (scope, "literal", pat.clone(), sample.clone());
+                    if seen.insert(key) {
+                        hits.push(LiveTextSignalHit {
+                            scope: scope.to_string(),
+                            kind: "literal".to_string(),
+                            pattern: pat.clone(),
+                            sample,
+                        });
+                    }
+                }
+            }
+            for re in &compiled.handoff_text_regex {
+                if re.is_match(raw_text) {
+                    let sample = truncate_target_name(raw_text);
+                    let pat = re.as_str().to_string();
+                    let key = (scope, "regex", pat.clone(), sample.clone());
+                    if seen.insert(key) {
+                        hits.push(LiveTextSignalHit {
+                            scope: scope.to_string(),
+                            kind: "regex".to_string(),
+                            pattern: pat,
+                            sample,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// Evaluates an action rule against a live element without mutating state.
+///
+/// Returns `(url_matches, element_matches)`. `match_url_glob: None` yields `url_matches = true`.
+/// For `press` rules, `match_key` is intentionally bypassed during live element discovery so
+/// authors see which elements share the rule's role/name/URL scope.
+pub fn rule_matches_live_element(
+    rule: &CompiledActionRule,
+    current_url: &str,
+    role: &str,
+    name: &str,
+) -> (bool, bool) {
+    let url_matches = match &rule.match_url_glob {
+        None => true,
+        Some(glob) => canonicalize_url_for_glob(current_url)
+            .ok()
+            .is_some_and(|canon| url_glob_matches(&canon, glob)),
+    };
+    if !url_matches {
+        return (false, false);
+    }
+
+    if !rule.match_role.is_empty() {
+        let norm_role = role.trim().to_ascii_lowercase();
+        if !rule.match_role.iter().any(|expected| expected == &norm_role) {
+            return (true, false);
+        }
+    }
+
+    if let Some(re) = &rule.match_name_regex {
+        if !re.is_match(name) {
+            return (true, false);
+        }
+    }
+
+    (true, true)
+}
+
 fn non_empty_message(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2135,5 +2295,61 @@ handoff_text_patterns = ["Verify you are human"]
         assert_eq!(url_err.code, ErrorCode::HandoffRequired);
         assert_eq!(url_err.details.unwrap()["trigger_kind"], "action");
         assert_eq!(session.handoff_pending(), Some(&original));
+    }
+
+    #[test]
+    fn test_audit_helpers_collect_all_hits_without_short_circuit() {
+        let tmp = TempDir::new("audit-helpers");
+        let toml = r#"
+schema_version = 1
+name = "audit-demo"
+domains = ["app.example.com"]
+
+[access]
+deny_urls = ["app.example.com/admin/*"]
+handoff_urls = ["*.verify.test/*"]
+handoff_text_patterns = ["verify you are human"]
+
+[[action_rules]]
+id = "press-submit"
+commands = ["press"]
+match_role = ["textbox"]
+match_key = ["Enter"]
+match_name_regex = "(?i)prompt"
+mode = "cooldown"
+min_interval_secs = 5
+"#;
+        let (session, _) = make_session(&tmp, "audit-demo", toml, ConnectionMode::Isolated, None);
+        let compiled = session.handle().compiled();
+
+        let url_hits = audit_url_signals(
+            compiled,
+            "https://app.example.com/admin/danger",
+            &["https://check.verify.test/step".to_string()],
+        );
+        assert_eq!(url_hits.len(), 2);
+        assert_eq!(url_hits[0].scope, "main");
+        assert_eq!(url_hits[0].kind, "deny_url");
+        assert_eq!(url_hits[1].scope, "subframe");
+        assert_eq!(url_hits[1].kind, "handoff_url");
+
+        let text_hits = audit_text_signals(
+            compiled,
+            &[],
+            &["Please verify you are human to continue".to_string()],
+        );
+        assert_eq!(text_hits.len(), 1);
+        assert_eq!(text_hits[0].scope, "subframe");
+
+        assert_eq!(
+            rule_matches_live_element(
+                &compiled.action_rules[0],
+                "https://app.example.com/studio",
+                "textbox",
+                "Prompt input",
+            ),
+            (true, true)
+        );
+        assert_eq!(session.handoff_pending(), None);
     }
 }

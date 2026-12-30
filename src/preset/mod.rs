@@ -7,6 +7,7 @@ pub mod matcher;
 pub mod meta;
 pub mod policy;
 pub mod schema;
+pub mod verify;
 
 pub use draft::{init_preset_dir, synthesize_draft_from_journal, CreatedPresetFiles};
 pub use explore::{
@@ -20,9 +21,9 @@ pub use lint::{
     strip_invisible_and_bidi,
 };
 pub use loader::{
-    discover_presets, find_project_presets_dir, load_preset_by_name, load_preset_from_dir,
-    match_presets_for_host, AutoMatchResult, DiscoveredPresetEntry, LoadedPresetHandle,
-    PresetSource, PresetWarning,
+    discover_presets, find_project_presets_dir, is_symlink_or_exists, load_preset_by_name,
+    load_preset_from_dir, match_presets_for_host, AutoMatchResult, DiscoveredPresetEntry,
+    LoadedPresetHandle, PresetSource, PresetWarning,
 };
 pub use matcher::{
     canonicalize_url_for_glob, extract_host_from_glob, host_matches_pattern,
@@ -38,11 +39,17 @@ pub use meta::{
     validate_meta_toml, write_source_provenance,
 };
 pub use policy::{
-    ActionTarget, GuardedCommandKind, HandoffState, HandoffTriggerKind, NavPreDecision,
-    PolicyDecision, PresetBinding, PresetSessionState,
+    ActionTarget, GuardedCommandKind, HandoffState, HandoffTriggerKind, LiveAxElement,
+    LiveTextSignalHit, LiveUrlSignalHit, NavPreDecision, PolicyDecision, PresetBinding,
+    PresetSessionState, audit_text_signals, audit_url_signals, rule_matches_live_element,
 };
 pub use schema::{
     parse_and_compile_preset, validate_preset_toml, AccessConfig, ActionCommand, ActionRule,
     ActionRuleMode, BudgetConfig, CompiledActionRule, CompiledPreset, MinIntervalBehavior,
     PresetName, PresetSpec, ValidationReport,
+};
+pub use verify::{
+    LiveAuditReport, LiveRuleAudit, MAX_EXPECTED_RULE_MATCHES, MAX_RULE_SAMPLES,
+    REQUIRED_STRICT_HEADINGS, STANDARD_GUIDE_HEADINGS, VerifyReport, evaluate_live_audit,
+    parse_guide_h2_sections, verify_preset_dir,
 };
