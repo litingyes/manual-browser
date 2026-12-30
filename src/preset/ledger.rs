@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -204,7 +204,36 @@ fn canonicalize_profile_path(home: &Path, profile_arg: &str) -> PathBuf {
     } else {
         resolved
     };
-    abs.components().collect()
+
+    // Walk up to the longest existing ancestor so symlinks (e.g. /var -> /private/var or a
+    // symlinked MANUAL_BROWSER_HOME) resolve identically before and after profile creation.
+    let components: Vec<Component<'_>> = abs.components().collect();
+    let mut split = components.len();
+    let base = loop {
+        if split == 0 {
+            break normalize_components(components.iter().copied());
+        }
+        let prefix: PathBuf = components[..split].iter().collect();
+        if let Ok(canon) = std::fs::canonicalize(&prefix) {
+            break canon;
+        }
+        split -= 1;
+    };
+    normalize_components(base.components().chain(components[split..].iter().copied()))
+}
+
+fn normalize_components<'a>(components: impl Iterator<Item = Component<'a>>) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in components {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 fn ledger_lock_path(ledger_path: &Path) -> PathBuf {
@@ -630,6 +659,73 @@ mode = "cooldown"
     }
 
     #[test]
+    fn test_ledger_scope_stable_across_profile_creation_symlinks_and_parent_dir() {
+        let dir = TestDir::new("mb-ledger-scope-canon");
+        let real_home = dir.path().join("real-home");
+        std::fs::create_dir_all(&real_home).unwrap();
+
+        #[cfg(unix)]
+        let home_alias = {
+            let link = dir.path().join("home-link");
+            std::os::unix::fs::symlink(&real_home, &link).unwrap();
+            link
+        };
+        #[cfg(not(unix))]
+        let home_alias = real_home.clone();
+
+        let alias_abs_parent_dir = home_alias
+            .join("profiles")
+            .join("sub")
+            .join("..")
+            .join("work");
+        let alias_abs_str = alias_abs_parent_dir.to_string_lossy().into_owned();
+
+        // Capture scopes BEFORE profiles/sub and profiles/work exist on disk.
+        let before_real = LedgerScope::from_connection_mode(
+            &real_home,
+            &ConnectionMode::Profile("work".to_string()),
+        )
+        .unwrap();
+        let before_alias = LedgerScope::from_connection_mode(
+            &home_alias,
+            &ConnectionMode::Profile("work".to_string()),
+        )
+        .unwrap();
+        let before_parent_dir = LedgerScope::from_connection_mode(
+            &home_alias,
+            &ConnectionMode::Profile(alias_abs_str.clone()),
+        )
+        .unwrap();
+
+        assert_eq!(before_real, before_alias);
+        assert_eq!(before_real, before_parent_dir);
+
+        // Create profiles/sub and profiles/work so fs::canonicalize now succeeds end-to-end.
+        std::fs::create_dir_all(real_home.join("profiles").join("sub")).unwrap();
+        std::fs::create_dir_all(real_home.join("profiles").join("work")).unwrap();
+
+        let after_real = LedgerScope::from_connection_mode(
+            &real_home,
+            &ConnectionMode::Profile("work".to_string()),
+        )
+        .unwrap();
+        let after_alias = LedgerScope::from_connection_mode(
+            &home_alias,
+            &ConnectionMode::Profile("work".to_string()),
+        )
+        .unwrap();
+        let after_parent_dir = LedgerScope::from_connection_mode(
+            &home_alias,
+            &ConnectionMode::Profile(alias_abs_str),
+        )
+        .unwrap();
+
+        assert_eq!(before_real, after_real);
+        assert_eq!(before_real, after_alias);
+        assert_eq!(before_real, after_parent_dir);
+    }
+
+    #[test]
     fn test_ledger_persists_both_budget_and_action_rules_and_prunes_24h() {
         let dir = TestDir::new("mb-ledger-persist");
         let home = dir.path();
@@ -850,11 +946,24 @@ mode = "cooldown"
         );
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(raw["writes"].as_array().unwrap().len(), writers);
-        assert_eq!(
-            raw["rules"]["generate-video"].as_array().unwrap().len(),
-            writers
-        );
+        let expected: Vec<u64> = (base_ms..base_ms + writers as u64).collect();
+        let mut actual_writes: Vec<u64> = raw["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        actual_writes.sort_unstable();
+        assert_eq!(actual_writes, expected);
+
+        let mut actual_rule_ts: Vec<u64> = raw["rules"]["generate-video"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        actual_rule_ts.sort_unstable();
+        assert_eq!(actual_rule_ts, expected);
 
         // Corrupt/truncated JSON fails safely with ErrorCode::DaemonError naming the path.
         for bad_payload in ["{truncated", "", r#"{"corrupt":true}"#, r#"{"schema_version":99,"writes":[],"rules":{}}"#] {
@@ -886,5 +995,121 @@ mode = "cooldown"
             // Corrupt file must remain intact on disk (never silently reset rate limits).
             assert_eq!(std::fs::read_to_string(&path).unwrap(), bad_payload);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ledger_os_flock_shared_and_exclusive_contention() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = TestDir::new("mb-ledger-flock");
+        let home = dir.path();
+        let mode = ConnectionMode::DefaultReuse;
+        let base_ms: u64 = 1_700_000_200_000;
+
+        let mut seed = PresetLedger::new(home, "google-flow", &mode, true);
+        let path = seed.ledger_path().unwrap().to_path_buf();
+        let lock_path = ledger_lock_path(&path);
+        seed.record_write(base_ms, &["generate-video".to_string()])
+            .unwrap();
+
+        // Bypass in_process_ledger_lock to simulate another OS process holding FLOCK_EX.
+        let ext_ex = LockFileGuard::try_acquire(&lock_path, false, "external")
+            .unwrap()
+            .expect("external exclusive flock should succeed");
+        ipc::write_json_atomic(
+            &path,
+            &serde_json::json!({
+                "schema_version": 1,
+                "writes": [base_ms, base_ms + 100],
+                "rules": { "generate-video": [base_ms, base_ms + 100] }
+            }),
+        )
+        .unwrap();
+        assert!(
+            LockFileGuard::try_acquire(&lock_path, true, "probe-sh")
+                .unwrap()
+                .is_none(),
+            "FLOCK_SH must see WouldBlock while external FLOCK_EX is held"
+        );
+
+        let reader_done = Arc::new(AtomicBool::new(false));
+        let reader_done_clone = Arc::clone(&reader_done);
+        let reader_home = home.to_path_buf();
+        let reader_mode = mode.clone();
+        let reader_handle = std::thread::spawn(move || {
+            let reader = PresetLedger::new(&reader_home, "google-flow", &reader_mode, true);
+            let usage = reader.read_usage(base_ms + 200).unwrap();
+            reader_done_clone.store(true, Ordering::SeqCst);
+            usage
+        });
+
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !reader_done.load(Ordering::SeqCst),
+            "read_usage must wait on OS FLOCK_EX rather than bypassing flock"
+        );
+        drop(ext_ex);
+
+        let usage = reader_handle.join().unwrap();
+        assert_eq!(usage.writes_last_min, 2);
+        assert_eq!(usage.last_write_ms, Some(base_ms + 100));
+
+        // Simulate two OS processes holding concurrent FLOCK_SH locks blocking FLOCK_EX.
+        let ext_sh1 = LockFileGuard::try_acquire(&lock_path, true, "external-sh1")
+            .unwrap()
+            .expect("first FLOCK_SH should succeed");
+        let ext_sh2 = LockFileGuard::try_acquire(&lock_path, true, "external-sh2")
+            .unwrap()
+            .expect("second concurrent FLOCK_SH should succeed");
+        assert!(
+            LockFileGuard::try_acquire(&lock_path, false, "probe-ex")
+                .unwrap()
+                .is_none(),
+            "FLOCK_EX must see WouldBlock while FLOCK_SH is held"
+        );
+
+        let writer_done = Arc::new(AtomicBool::new(false));
+        let writer_done_clone = Arc::clone(&writer_done);
+        let writer_home = home.to_path_buf();
+        let writer_mode = mode.clone();
+        let writer_handle = std::thread::spawn(move || {
+            let mut writer = PresetLedger::new(&writer_home, "google-flow", &writer_mode, true);
+            writer
+                .record_write(base_ms + 300, &["generate-video".to_string()])
+                .unwrap();
+            writer_done_clone.store(true, Ordering::SeqCst);
+        });
+
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !writer_done.load(Ordering::SeqCst),
+            "record_write must wait on OS FLOCK_SH before acquiring FLOCK_EX"
+        );
+        drop(ext_sh1);
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(
+            !writer_done.load(Ordering::SeqCst),
+            "record_write must remain blocked until the final FLOCK_SH releases"
+        );
+        drop(ext_sh2);
+
+        writer_handle.join().unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let writes: Vec<u64> = raw["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        let rules: Vec<u64> = raw["rules"]["generate-video"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        assert_eq!(writes, vec![base_ms, base_ms + 100, base_ms + 300]);
+        assert_eq!(rules, vec![base_ms, base_ms + 100, base_ms + 300]);
     }
 }
