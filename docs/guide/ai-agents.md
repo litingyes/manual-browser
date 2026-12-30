@@ -70,7 +70,8 @@ manual-browser --json screenshot --annotate
 
 When interacting repeatedly with an authorized web app, attach a declarative [Site Preset](/guide/site-presets) explicitly with `--preset <name>` or rely on hostname auto-matching:
 
-- When a preset with `guide.md` attaches, `meta.preset_guide_hint: true` prompts you to read `manual-browser preset guide <name>`.
+- When a preset with `guide.md` attaches, `meta.preset_guide_hint: true` prompts you to read `manual-browser preset guide <name>` (watch for 90-day `stale_warning` notices).
+- For community presets (GitHub-backed Registry or `github:` specs only), run `preset search`, inspect `preset install <spec> --dry-run` with the user before passing `--yes`, audit live rule matches with `preset verify <name> --live`, and report stale guides with `preset report`.
 - **`handoff_required`:** A sign-in, 2FA, checkout, or verification gate is active (including inside cross-origin OOPIFs). Ask the user to complete the step directly in Chrome, wait for confirmation, then run `manual-browser preset resume`.
 - **`preset_rate_limited`:** Respect `error.details.retry_after_ms` (or the session cap message) before retrying.
 - **`preset_blocked`:** The target URL, domain, or action is disallowed by the active preset's policy.

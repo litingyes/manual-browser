@@ -17,10 +17,16 @@ description: 声明式站点预设（preset.toml + guide.md）、发现优先级
 ```text
 <preset-name>/
 ├── preset.toml   # 经校验的 Schema、域名白名单、预算与 [[action_rules]]
-└── guide.md      # 面向 Agent 的站点操作说明，通过 `manual-browser preset guide <name>` 读取
+├── guide.md      # 面向 Agent 的站点操作说明，通过 `manual-browser preset guide <name>` 读取
+├── meta.toml     # 本地可选、社区 `--strict` 必填：版本、维护者、许可证、标签、最近验证日期
+└── .source.json  # 仅由 `preset install`/`update` 写入的本地来源与校验和元数据（社区包禁止包含）
 ```
 
-缺少 `guide.md` 不会导致 Schema 校验失败，但 `preset validate` 会给出警告提示。
+缺少 `guide.md` 不会导致 Schema 校验失败，但 `preset validate` 会给出警告提示。面向社区共享的预设应使用 5 个标准二级标题：`Entrypoints & Routes`、`Core Workflows`、`Interactive Landmarks & Pitfalls`、`Reliable Wait Signals` 与 `Handoff & Safety Boundaries`。
+
+### `meta.toml` 与 90 天过期提醒
+
+共享预设使用 `meta.toml`（`meta_version = 1`、`deny_unknown_fields`、SPDX 白名单 `MIT`/`Apache-2.0`/`CC0-1.0`/`CC-BY-4.0`、最多 8 个不重复标签、可选 `min_cli_version`、UTC `last_verified_at` 与可选 `https://` `repository_url`）。当 `last_verified_at` 超过 90 天时，`preset list`、`preset show` 与 `preset guide` 会输出非阻断的 `stale_warning`。
 
 ---
 
@@ -189,9 +195,9 @@ $MANUAL_BROWSER_HOME/state/presets/<name>--<scope-hash>.json
 
 ---
 
-## 编写工作流：`--explore` → `preset draft` → `preset validate`
+## 编写工作流：`--explore` + `capture` → `preset draft` → `preset verify`
 
-在已授权站点上使用隐私安全的探索记录器生成预设草稿：
+在已授权站点上结合隐私安全探索记录器与手动状态采样构建结构化预设：
 
 ```bash
 # 1. 可选：为 Agent 加载内置编写技能
@@ -201,20 +207,22 @@ manual-browser skills get preset-author
 manual-browser --explore open https://app.example.com
 manual-browser snapshot -i
 manual-browser click @e1
+manual-browser wait --text "Saved"
 manual-browser preset explore status
 
-# 或在已运行会话上动态开关记录
-manual-browser preset explore start --fresh
-manual-browser preset explore stop
+# 可选：请用户在 Chrome 手动切到深层页面或弹窗后只读采样（不扰动 @eN）
+manual-browser preset explore capture --note "导出确认弹窗"
 
-# 3. 查看脱敏汇总
-manual-browser preset explore summary
+# 3. 查看时间线、路由地标与等待信号汇总
+manual-browser preset explore summary --json
 
-# 4. 合成预设草稿到项目级 (.manual-browser/presets/) 或用户级目录
-manual-browser preset draft example-app --project
+# 4. 合成 5 章节预设草稿（社区分享可加 --with-meta）
+manual-browser preset draft example-app --project --with-meta
 
-# 5. 完善 preset.toml 与 guide.md，再校验并检查
+# 5. 完善文件后运行校验、安全体检与实时页面规则审计
 manual-browser preset validate example-app
+manual-browser preset verify example-app --live
+manual-browser preset verify example-app --strict
 manual-browser preset show example-app
 manual-browser preset list
 ```
@@ -222,17 +230,50 @@ manual-browser preset list
 如果希望从空白模板起步，可执行：
 
 ```bash
-manual-browser preset init example-app --domain app.example.com --project
+manual-browser preset init example-app --domain app.example.com --project --with-meta
 ```
 
 ### 探索日志隐私保障
 
 探索日志保存在 `$MANUAL_BROWSER_HOME/explore/<session>.jsonl`（Unix 上目录 `0700`、文件 `0600`）：
 
-- 自动剥离 `?query` 查询参数与 `#fragment` 片段。
+- 自动剥离 `?query`、`#fragment`、控制字符以及 `Cf` 零宽/双向控制字符。
 - 将 UUID、纯数字路径段以及 `>= 16` 位十六进制/令牌路径段替换为 `*`。
-- 将页面标题、AX 标签与信号文本截断至 `120` 字符并清理控制字符。
+- 将页面标题、AX 标签、备注与信号文本截断至 `120` 字符并丢弃命中密钥/令牌特征的值。
+- 记录单调 `seq`、动作后路由变化、轻量 AX 地标差分与 `wait` 结果，绝不调用 `DOM.getBoxModel` 或读取输入框 `value`。
 - 绝不记录表单输入内容（`fill`/`type`）、`get value` 返回值、Cookie 或鉴权请求头。
+
+---
+
+## 安全校验与 GitHub 社区 Registry
+
+远程安装**仅**支持基于 GitHub 源的社区 Registry HTTP v1 API（默认 `https://presets.manual-browser.dev`）与 `github:<owner>/<repo>[/<subdir>][@<ref>]` 直装协议，不支持 `npm` 或 `crates.io` 来源。
+
+```bash
+# 搜索社区预设
+manual-browser preset search docs --tag wiki --status healthy
+
+# 先 --dry-run 审阅安全摘要，确认后再传 --yes 安装（非 TTY 必须）
+manual-browser preset install example-app --dry-run
+manual-browser preset install example-app --yes
+manual-browser preset install github:owner/repo/presets/example-app@main --dry-run
+
+# 更新已安装预设（检测到本地手工修改且无 --force 时拒绝覆盖）
+manual-browser preset update --all --yes
+
+# 删除预设（保留滚动预算账本，拒绝递归删除符号链接）
+manual-browser preset remove example-app --yes
+
+# 提交可用/已失效反馈（未配置 MANUAL_BROWSER_REGISTRY_TOKEN 时提示网页提交地址）
+manual-browser preset report example-app --status broken --reason selector-changed --note "导出按钮已改名"
+```
+
+### 安装安全策略
+
+- **确认闸门**：交互式 TTY 打印安全摘要后提示 `[y/N]`；非 TTY（含 Agent 调用）必须先 `--dry-run` 审阅后再传 `--yes`。
+- **`min_cli_version` 门控**：当前 CLI 版本低于 `meta.toml` 要求时默认以 `registry_error` 硬拒绝，仅显式传 `--force` 放行并高亮警告。
+- **静态安全与注入扫描**：密钥/Cookie/JWT/私钥、`Cf` 不可见/双向字符、`--strict`/`install` 下的字节 0 BOM 以及 `curl|sh`/`wget|bash` 始终阻断；文字型提示词注入短语与含指令关键词的 HTML 注释在 `--strict` 下阻断，在 `preset install` 下高亮 Warning 交由确认闸门决定。
+- **完整性与重定向守卫**：强制 HTTPS（仅 loopback 允许 HTTP），限制同源/GitHub 源重定向（`POST /reports` 禁止重定向），流式限制解压后字节上限（`64/128/16 KiB`，整包 `256 KiB`）并校验 SHA-256 后带 `.tmp-backup-*` 回滚原子切换。
 
 ---
 

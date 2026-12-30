@@ -17,10 +17,16 @@ Each preset lives in its own directory named with a validated slug matching `^[a
 ```text
 <preset-name>/
 ├── preset.toml   # Validated schema, allowlists, budgets, and [[action_rules]]
-└── guide.md      # Concise site playbook read via `manual-browser preset guide <name>`
+├── guide.md      # Concise site playbook read via `manual-browser preset guide <name>`
+├── meta.toml     # Optional locally, required in `--strict`: version, maintainers, license, tags, last_verified_at
+└── .source.json  # Written locally by `preset install`/`update` only (forbidden in community packages)
 ```
 
-`guide.md` is optional for schema validity, though `preset validate` emits a warning when it is missing.
+`guide.md` is optional for schema validity, though `preset validate` warns when it is missing. For shareable/community presets, organize `guide.md` into the five standard `##` headings: `Entrypoints & Routes`, `Core Workflows`, `Interactive Landmarks & Pitfalls`, `Reliable Wait Signals`, and `Handoff & Safety Boundaries`.
+
+### `meta.toml` & Freshness (90 Days)
+
+Shareable presets include `meta.toml` (`meta_version = 1`, `deny_unknown_fields`, SPDX license allowlist `MIT` / `Apache-2.0` / `CC0-1.0` / `CC-BY-4.0`, up to 8 unique tags, optional `min_cli_version`, UTC `last_verified_at` `YYYY-MM-DD`, and optional `https://` `repository_url`). `preset list`, `preset show`, and `preset guide` surface a non-blocking `stale_warning` when `last_verified_at` is more than 90 days old.
 
 ---
 
@@ -189,9 +195,9 @@ When a handoff signal fires, `handoff_pending` latches on the session (and persi
 
 ---
 
-## Authoring Workflow: `--explore` → `preset draft` → `preset validate`
+## Authoring Workflow: `--explore` + `capture` → `preset draft` → `preset verify`
 
-Use the built-in privacy-safe exploration recorder to bootstrap presets from real workflows on authorized sites:
+Use the built-in privacy-safe exploration recorder and manual checkpoint captures to bootstrap structured presets from real workflows on authorized sites:
 
 ```bash
 # 1. Load the embedded authoring skill for agents (optional)
@@ -201,20 +207,22 @@ manual-browser skills get preset-author
 manual-browser --explore open https://app.example.com
 manual-browser snapshot -i
 manual-browser click @e1
+manual-browser wait --text "Saved"
 manual-browser preset explore status
 
-# Or toggle recording on an already-running session
-manual-browser preset explore start --fresh
-manual-browser preset explore stop
+# Optional: pause and capture human-navigated states (login wall, nested dialog) without altering @eN refs
+manual-browser preset explore capture --note "Export confirmation dialog"
 
-# 3. Review the sanitized summary
-manual-browser preset explore summary
+# 3. Review the structured timeline, route landmarks, and wait signals
+manual-browser preset explore summary --json
 
-# 4. Synthesize a starter preset into project (.manual-browser/presets/) or user root
-manual-browser preset draft example-app --project
+# 4. Synthesize a 5-section starter preset (add --with-meta for community sharing)
+manual-browser preset draft example-app --project --with-meta
 
-# 5. Refine preset.toml and guide.md, then validate and inspect
+# 5. Refine files, then validate, verify privacy/security, and audit rules on the live tab
 manual-browser preset validate example-app
+manual-browser preset verify example-app --live
+manual-browser preset verify example-app --strict
 manual-browser preset show example-app
 manual-browser preset list
 ```
@@ -222,17 +230,50 @@ manual-browser preset list
 To start from a blank template without an exploration journal, run:
 
 ```bash
-manual-browser preset init example-app --domain app.example.com --project
+manual-browser preset init example-app --domain app.example.com --project --with-meta
 ```
 
 ### Privacy Guarantees of Exploration Journals
 
 Exploration journals are written to `$MANUAL_BROWSER_HOME/explore/<session>.jsonl` (`0700` directory, `0600` file on Unix):
 
-- Strips all `?query` strings and `#fragment` payloads.
+- Strips all `?query` strings, `#fragment` payloads, control chars, and invisible/BiDi (`Cf`) characters.
 - Replaces UUIDs, pure numeric path segments, and `>= 16`-character hex/token segments with `*`.
-- Truncates titles, AX labels, and signal strings to `120` characters and strips control characters.
+- Truncates titles, AX labels, notes, and signal strings to `120` characters and drops concrete secret/token matches.
+- Tracks monotonic `seq`, post-action route changes, lightweight AX landmark deltas, and `wait` results without calling `DOM.getBoxModel` or reading input `value` strings.
 - Never records typed form values (`fill`/`type`), `get value` outputs, cookies, or authentication headers.
+
+---
+
+## Verification & Community Registry (GitHub-Backed Only)
+
+Remote preset installation supports **only** the GitHub-backed Community Registry HTTP v1 API (`DEFAULT_REGISTRY_URL`: `https://presets.manual-browser.dev`) and direct `github:<owner>/<repo>[/<subdir>][@<ref>]` specs — `npm` and `crates.io` sources are intentionally unsupported.
+
+```bash
+# Search community presets
+manual-browser preset search docs --tag wiki --status healthy
+
+# Dry-run security audit summary first, then approve and install with --yes (required in non-TTY)
+manual-browser preset install example-app --dry-run
+manual-browser preset install example-app --yes
+manual-browser preset install github:owner/repo/presets/example-app@main --dry-run
+
+# Update installed presets (blocks overwriting local edits unless --force is passed)
+manual-browser preset update --all --yes
+
+# Remove a preset (retains rolling budget ledgers; refuses symlinks)
+manual-browser preset remove example-app --yes
+
+# Report working or broken health status (requires MANUAL_BROWSER_REGISTRY_TOKEN or shows web report URL)
+manual-browser preset report example-app --status broken --reason selector-changed --note "Export button renamed"
+```
+
+### Install Security Policies
+
+- **Confirmation Gate:** Interactive TTY sessions prompt `[y/N]` after printing the security summary; non-TTY invocations (including AI agents) must review `--dry-run` and pass `--yes`.
+- **`min_cli_version` Gate:** Installing or updating a preset whose `meta.toml` requires a newer `manual-browser` fails with `registry_error` unless `--force` is explicitly passed (which logs a highlighted warning).
+- **Static Hygiene & Prompt-Injection Lint:** Concrete secrets, cookies, JWTs, private keys, invisible/BiDi characters, byte-0 BOM (in `--strict`/`install`), and `curl|sh`/`wget|bash` pipes always fail. Prose prompt-injection phrases and instruction-bearing HTML comments fail in `--strict` and emit highlighted warnings during `preset install` for confirmation-gate review.
+- **Integrity & Safe Redirects:** Enforces HTTPS (HTTP allowed only for loopback), same-origin/GitHub-origin redirects (no redirects on `POST /reports`), decoded byte caps (`64/128/16 KiB`, `256 KiB` total), and SHA-256 verification before atomic commit with `.tmp-backup-*` rollback.
 
 ---
 

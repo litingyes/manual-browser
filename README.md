@@ -21,7 +21,7 @@
 - **Human-Paced by Default:** All write interactions (`open`, `click`, `dblclick`, `hover`, `fill`, `type`, `press`, `scroll`) flow through a stateful engine implementing Minimum-Jerk cursor trajectories, Fitts's Law timing, LogNormal keystroke cadence with QWERTY typo correction, pulsed wheel scrolling, and a 3-state attention HMM. Read commands (`snapshot`, `get`, `screenshot`, `status`, `tab list`) execute with zero artificial delay.
 - **Clean CDP Invariant:** Uses only `Target`, `Page`, `Accessibility`, `DOM`, `Input`, `Network`, `Emulation`, and `Browser` CDP domains. Never calls `Runtime.*` or `Page.addScriptToEvaluateOnNewDocument`.
 - **Built for AI Agents:** Stable cross-frame `@eN` refs (including cross-origin OOPIFs), `--delta` snapshot diffs, pure-CDP pre-action drift and occlusion checks, offscreen PNG `@eN` annotation (`screenshot --annotate`), `--json` output envelopes, and embedded version-matched `skills` (`core` and `preset-author`).
-- **Declarative Site Presets & Human Handoff:** Optional `preset.toml` + `guide.md` packs scope navigation to allowed domains, enforce polite rolling budgets and cooldowns (`persist_windows`), pause automatically for login/2FA/verification (`handoff_required` → `preset resume`), and bootstrap cleanly from privacy-safe `--explore` journals (`preset draft`).
+- **Declarative Site Presets & Community Registry:** Optional `preset.toml` + `guide.md` (+ shareable `meta.toml`) packs scope navigation to allowed domains, enforce polite rolling budgets and cooldowns (`persist_windows`), pause automatically for login/2FA/verification (`handoff_required` → `preset resume`), record privacy-safe `--explore` + `explore capture` timelines (`preset draft`), run static/security/live rule audits (`preset verify [--live] [--strict]`), and install/update/report via the GitHub-backed Community Registry or `github:` direct specs (npm/crates sources are not supported).
 
 ---
 
@@ -100,7 +100,7 @@ Read operations (`snapshot`, `get`, `screenshot --annotate`, `status`, `tab list
 | **Observation** | `snapshot [-i] [--delta] [--max-depth <n>]`, `get <url\|title\|text\|value\|attr\|box> [@ref] [attr]`, `screenshot [path] [--full-page] [--annotate]` |
 | **Interaction** | `click <@ref>`, `dblclick <@ref>`, `hover <@ref>`, `fill <@ref> <text>`, `type <@ref> <text>`, `press <key>`, `scroll <up\|down\|left\|right> [px]`, `wait <ms> \| wait --text <substr>` |
 | **Tabs & Session** | `tab list`, `tab new [url]`, `tab use <targetId\|index>`, `tab close [targetId]`, `status`, `close [--all] [--keep-tab]` |
-| **Site Presets & Explore** | `--preset <name>`, `--explore`, `preset <list\|show\|guide\|init\|validate\|resume\|draft>`, `preset explore <start\|stop\|status\|summary>` |
+| **Site Presets & Registry** | `--preset <name>`, `--explore`, `preset <list\|show\|guide\|init\|validate\|verify\|resume\|draft\|search\|install\|update\|remove\|report>`, `preset explore <start\|stop\|status\|capture\|summary>` |
 | **Diagnostics & Skills** | `doctor`, `skills list`, `skills get <core\|preset-author>` |
 
 ---

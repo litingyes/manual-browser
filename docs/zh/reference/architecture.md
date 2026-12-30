@@ -39,7 +39,8 @@ description: 进程架构、客户端–守护进程 IPC 生命周期、零 Runt
 - **`loader.rs`：** 按项目级优先于用户级发现预设（项目级损坏绝不回退用户级），自动匹配时跳过无关损坏预设并发出 `preset_invalid_skipped` 警告，且通过 `(mtime, len)` 执行失效封闭热重载。
 - **`ledger.rs`：** 使用建议锁与 Unix `0600` 原子写入将 24 小时内滚动写入与冷却时间戳持久化到 `$MANUAL_BROWSER_HOME/state/presets/<name>--<scope-hash>.json`；`--isolated` 与 `persist_windows = false` 仅驻留内存。
 - **`policy.rs`：** 纯同步 `PresetSessionState` 策略引擎，负责判定 `allow_domains`、`deny_urls`、`handoff_urls`、跨帧 AX 文本信号、`[[action_rules]]` 与各类限流上限。`SessionRuntime::handle_request()` 会在修改 `exploring`、`explicit_pace`、预设绑定或 `daemon.meta.json` *之前*强制执行交接门控。
-- **`explore.rs` 与 `draft.rs`：** 只追加的脱敏 JSONL 探索日志记录（剥离 query/fragment、替换 ID/令牌路径段、120 字符截断、不记录表单值与 Cookie）以及 `preset init` / `preset draft` 模板合成。
+- **`explore.rs` 与 `draft.rs`：** 只追加的脱敏 JSONL v2 探索日志记录（剥离 query/fragment/ID、`Cf`/BiDi 与密钥过滤、单调 `seq`、动作后路由差分、`Capture` 与 `Wait` 事件及连续 `scroll` 折叠）以及标准 5 章节 `preset init` / `preset draft`（可选 `meta.toml`）合成。
+- **`meta.rs`、`lint.rs`、`verify.rs` 与 `registry.rs`：** 可选 `meta.toml` 与 `.source.json` 来源元数据（复用 `ipc::write_json_atomic`）、隐私/密钥/不可见字符/提示词注入静态扫描、符号链接安全校验与只读实时规则审计（纯 `Page.getFrameTree` + `Accessibility.getFullAXTree`），以及基于纯 Rust TLS（`reqwest` `rustls-tls` + `sha2`）的 GitHub 源 Registry v1 / `github:` 直装客户端。
 
 ---
 

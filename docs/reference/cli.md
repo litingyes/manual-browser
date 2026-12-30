@@ -17,7 +17,7 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 | `--cdp <port\|url>` | — | — | Connect to an explicit CDP port, `http://` URL, or `ws://`/`wss://` URL |
 | `--chrome-path <path>` | `MANUAL_BROWSER_CHROME_PATH` | auto-discovered | Explicit path to the Google Chrome executable |
 | `--connect-timeout <ms>` | — | `30000` | Timeout while connecting to or launching Chrome |
-| `--timeout <ms>` | — | `30000` | Timeout for command execution and `wait --text` |
+| `--timeout <ms>` | — | `30000` (daemon) / `15000` (registry, max `60000`) | Timeout for command execution, `wait --text`, and Registry HTTP requests |
 | `--seed <u64>` | — | OS entropy | Deterministic RNG seed bound at session creation |
 | `--json` | — | `false` | Emit machine-readable JSON `{ ok, data, meta }` / `{ ok: false, error, meta }` |
 | `--preset <name>` | `MANUAL_BROWSER_PRESET` | — | Bind an explicit site preset by name (overrides host auto-matching) |
@@ -77,14 +77,21 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 - `preset list` — List discovered project (`.manual-browser/presets/`) and user-global (`$MANUAL_BROWSER_HOME/presets/`) presets, including invalid entries.
 - `preset show <name>` — Inspect compiled rules, file paths, validation state, and live session usage when a matching daemon is running.
 - `preset guide <name>` — Print the preset's `guide.md` agent playbook.
-- `preset init <name> [--domain <host>] [--project | --user] [--force]` — Initialize a starter `preset.toml` + `guide.md` directory (`--domain` defaults to `example.com`).
-- `preset validate [name]` — Validate one preset or all discovered presets; exits `2` (`preset_invalid`) on any error.
+- `preset init <name> [--domain <host>] [--project | --user] [--with-meta] [--force]` — Initialize a starter `preset.toml` + `guide.md` (and optional `meta.toml`) directory (`--domain` defaults to `example.com`).
+- `preset validate [name]` — Validate one preset or all discovered presets (`preset.toml` schema); exits `2` (`preset_invalid`) on any error.
+- `preset verify [name] [--live] [--strict]` — Run static package/symlink/meta/heading/privacy lint verification; add `--live` (requires `<name>`) to audit rules against the active tab, or `--strict` for community CI checks.
 - `preset resume` — Re-check all live owned tabs and resume after a `handoff_required` pause (fails without spawning a daemon if the session is stopped).
 - `preset explore start [--fresh]` — Enable exploration journal recording on the active session (`--fresh` truncates any existing journal first).
 - `preset explore stop` — Stop exploration recording on the active session.
 - `preset explore status` — Show live exploration recording state, journal path, event count, and effective pace.
-- `preset explore summary [--from-session <session>]` — Summarize a recorded exploration journal (defaults to `--session`).
-- `preset draft <name> [--from-session <session>] [--project | --user] [--force]` — Synthesize a starter preset from a sanitized exploration journal.
+- `preset explore capture [--note <text>]` — Capture a read-only pure-CDP landmark snapshot into the journal without disturbing `@eN` refs (safe during `handoff_required`).
+- `preset explore summary [--from-session <session>]` — Summarize a recorded exploration journal with timeline steps, route landmarks, and wait signals.
+- `preset draft <name> [--from-session <session>] [--project | --user] [--with-meta] [--force]` — Synthesize a 5-section starter preset from a sanitized exploration journal.
+- `preset search [query] [--domain <host>] [--tag <tag>] [--status <healthy|suspect|broken>] [--registry <url>] [--limit <n>]` — Search the GitHub-backed community Registry.
+- `preset install <spec> [--as <name>] [--project | --user] [--registry <url>] [--yes] [--dry-run] [--force]` — Install a preset from the Registry (`<name>[@<rev>]`) or `github:<owner>/<repo>[/<subdir>][@<ref>]` (no npm/crates sources).
+- `preset update [<name> | --all] [--project | --user] [--registry <url>] [--yes] [--force]` — Check and update externally installed presets (refuses overwriting local edits without `--force`).
+- `preset remove <name> [--project | --user] [--yes]` — Remove a local or installed preset directory while preserving rolling budget ledgers.
+- `preset report <name> --status <working|broken> [--reason <...>] [--note <text>] [--registry <url>] [--token <tok>]` — Submit a sanitized health report (or return web report URL when no token is configured).
 
 ### Diagnostics & Embedded Skills
 
@@ -117,6 +124,9 @@ See [AI Agent Workflows](/guide/ai-agents#json-envelope-format) for full request
 | `MANUAL_BROWSER_CHROME_PATH` | — | Explicit Google Chrome executable path |
 | `MANUAL_BROWSER_IDLE_TIMEOUT_SECS` | `1800` | Daemon idle shutdown timeout in seconds (`0` disables idle shutdown) |
 | `MANUAL_BROWSER_BIN` | — | Optional native binary override for the npm wrapper script |
+| `MANUAL_BROWSER_REGISTRY_URL` | `https://presets.manual-browser.dev` | Override community Registry base URL (HTTPS required except loopback) |
+| `MANUAL_BROWSER_REGISTRY_TOKEN` | — | Bearer token for `preset report` |
+| `GITHUB_TOKEN` | — | Optional token for `github:` direct installs (sent only to GitHub hosts, never stored) |
 
 ---
 
@@ -143,3 +153,4 @@ See [AI Agent Workflows](/guide/ai-agents#json-envelope-format) for full request
 | `preset_blocked` | `1` | Target URL, scheme, domain, or action is blocked by active preset policy | Stay within `allow_domains`, `deny_urls`, and `[[action_rules]]` boundaries |
 | `preset_rate_limited` | `1` | Write budget or `[[action_rules]]` cooldown/cap exceeded | Wait at least `error.details.retry_after_ms` or respect session limits |
 | `handoff_required` | `1` | Human-only gate (login, 2FA, checkout, or verification) or destructive rule active | Complete the step manually in Chrome, then run `preset resume` |
+| `registry_error` | `1` | Registry/GitHub request failed, SHA-256 mismatch, size/lint/version gate failure, or missing report token | Inspect `error.message` / `details` (e.g., web `report_url` or `--dry-run` summary) |

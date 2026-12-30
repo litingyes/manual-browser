@@ -70,7 +70,8 @@ manual-browser --json screenshot --annotate
 
 在已授权 Web 应用上执行重复工作流时，可通过 `--preset <name>` 显式绑定或按主机名自动匹配 [站点预设](/zh/guide/site-presets)：
 
-- 当包含 `guide.md` 的预设首次附着时，`meta.preset_guide_hint: true` 会提示运行 `manual-browser preset guide <name>`。
+- 当包含 `guide.md` 的预设首次附着时，`meta.preset_guide_hint: true` 会提示运行 `manual-browser preset guide <name>`（留意超过 90 天的 `stale_warning` 提示）。
+- 发现与复用社区预设（仅支持 GitHub 源 Registry 与 `github:` 直装）时，可通过 `preset search` 查找、先 `preset install <spec> --dry-run` 经用户确认再传 `--yes` 安装、用 `preset verify <name> --live` 校验规则命中，并通过 `preset report` 反馈失效。
 - **`handoff_required`：** 当前存在登录、双因素验证、结账或人工验证关卡（含跨域 OOPIF 内部）。请提示用户在 Chrome 中亲自完成并确认后，再执行 `manual-browser preset resume`。
 - **`preset_rate_limited`：** 请遵循 `error.details.retry_after_ms`（或会话上限提示）等待后再重试。
 - **`preset_blocked`：** 目标 URL、域名或操作被当前预设策略拒绝。

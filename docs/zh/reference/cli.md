@@ -17,7 +17,7 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 | `--cdp <port\|url>` | — | — | 连接显式 CDP 端口、`http://` 地址或 `ws://`/`wss://` 地址 |
 | `--chrome-path <path>` | `MANUAL_BROWSER_CHROME_PATH` | 自动探测 | 指定 Google Chrome 可执行文件路径 |
 | `--connect-timeout <ms>` | — | `30000` | 连接或启动 Chrome 的超时时间（毫秒） |
-| `--timeout <ms>` | — | `30000` | 命令执行与 `wait --text` 的超时时间（毫秒） |
+| `--timeout <ms>` | — | `30000`（daemon）/ `15000`（registry，上限 `60000`） | 命令执行、`wait --text` 与 Registry HTTP 请求超时（毫秒） |
 | `--seed <u64>` | — | 系统熵 | 会话创建时绑定的确定性随机种子 |
 | `--json` | — | `false` | 输出机器可读 JSON `{ ok, data, meta }` / `{ ok: false, error, meta }` |
 | `--preset <name>` | `MANUAL_BROWSER_PRESET` | — | 显式绑定指定站点预设（覆盖按主机名自动匹配） |
@@ -77,14 +77,21 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 - `preset list` —— 列出项目级（`.manual-browser/presets/`）与用户级（`$MANUAL_BROWSER_HOME/presets/`）发现的全部预设（含损坏项）。
 - `preset show <name>` —— 查看预设编译详情、文件路径、校验状态；若匹配会话正在运行则合并实时用量。
 - `preset guide <name>` —— 输出预设目录中的 `guide.md` 操作说明。
-- `preset init <name> [--domain <host>] [--project | --user] [--force]` —— 初始化空白预设模板（`preset.toml` + `guide.md`，`--domain` 默认 `example.com`）。
-- `preset validate [name]` —— 校验单个或全部已发现预设；存在任何错误时以退出码 `2`（`preset_invalid`）失败。
+- `preset init <name> [--domain <host>] [--project | --user] [--with-meta] [--force]` —— 初始化空白预设模板（`preset.toml` + `guide.md`，可选 `meta.toml`）。
+- `preset validate [name]` —— 校验单个或全部已发现预设（`preset.toml` Schema）；错误时以退出码 `2`（`preset_invalid`）失败。
+- `preset verify [name] [--live] [--strict]` —— 执行静态包规范/符号链接/`meta.toml`/章节/隐私安全 Lint 校验；`--live`（必传 `<name>`）审计当前活动页，`--strict` 启用社区 CI 规则。
 - `preset resume` —— 在核验所有受管标签页均干净后解除 `handoff_required` 暂停（未运行会话时不冷启动守护进程）。
 - `preset explore start [--fresh]` —— 在运行中会话开启探索日志记录（`--fresh` 会先清空原有日志）。
 - `preset explore stop` —— 停止当前会话的探索日志记录。
 - `preset explore status` —— 查询当前会话探索记录状态、日志路径、事件数与生效节奏。
-- `preset explore summary [--from-session <session>]` —— 汇总指定会话（默认 `--session`）的脱敏探索日志。
-- `preset draft <name> [--from-session <session>] [--project | --user] [--force]` —— 从脱敏探索日志合成预设草稿。
+- `preset explore capture [--note <text>]` —— 以纯只读 CDP 采集地标快照写入探索日志，不扰动 `@eN`（`handoff_required` 期间可用且不改写会话状态）。
+- `preset explore summary [--from-session <session>]` —— 汇总脱敏探索日志（含有序时间线、路由地标与等待信号）。
+- `preset draft <name> [--from-session <session>] [--project | --user] [--with-meta] [--force]` —— 从脱敏探索日志合成 5 章节预设草稿。
+- `preset search [query] [--domain <host>] [--tag <tag>] [--status <healthy|suspect|broken>] [--registry <url>] [--limit <n>]` —— 搜索 GitHub 源社区 Registry。
+- `preset install <spec> [--as <name>] [--project | --user] [--registry <url>] [--yes] [--dry-run] [--force]` —— 从社区 Registry（`<name>[@<rev>]`）或 `github:<owner>/<repo>[/<subdir>][@<ref>]` 安装预设（不支持 npm/crates）。
+- `preset update [<name> | --all] [--project | --user] [--registry <url>] [--yes] [--force]` —— 检查并更新外部安装预设（检测到本地修改且无 `--force` 时拒绝覆盖）。
+- `preset remove <name> [--project | --user] [--yes]` —— 删除预设目录（保留滚动预算账本）。
+- `preset report <name> --status <working|broken> [--reason <...>] [--note <text>] [--registry <url>] [--token <tok>]` —— 提交脱敏健康报告（无 token 时返回网页报障地址）。
 
 ### 诊断与内置技能
 
@@ -117,6 +124,9 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 | `MANUAL_BROWSER_CHROME_PATH` | — | 显式指定 Google Chrome 可执行文件路径 |
 | `MANUAL_BROWSER_IDLE_TIMEOUT_SECS` | `1800` | 守护进程空闲自动退出秒数（`0` 表示禁用超时退出） |
 | `MANUAL_BROWSER_BIN` | — | npm 包装脚本优先调用的本地二进制路径覆盖 |
+| `MANUAL_BROWSER_REGISTRY_URL` | `https://presets.manual-browser.dev` | 覆盖社区 Registry 基准地址（仅 loopback 允许 HTTP） |
+| `MANUAL_BROWSER_REGISTRY_TOKEN` | — | `preset report` Bearer 鉴权令牌 |
+| `GITHUB_TOKEN` | — | `github:` 直装可选令牌（仅发往 GitHub 域名，绝不落盘） |
 
 ---
 
@@ -143,3 +153,4 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 | `preset_blocked` | `1` | 目标 URL、协议、域名或操作被当前预设策略拒绝 | 遵守 `allow_domains`、`deny_urls` 与 `[[action_rules]]` 边界 |
 | `preset_rate_limited` | `1` | 写入预算或 `[[action_rules]]` 冷却/上限已触发 | 按 `error.details.retry_after_ms` 等待或遵守会话上限 |
 | `handoff_required` | `1` | 命中人工关卡（登录、2FA、结账或验证）或破坏性规则 | 请用户在 Chrome 中亲自完成后，再运行 `preset resume` |
+| `registry_error` | `1` | Registry/GitHub 请求失败、SHA-256 校验失败、大小/Lint/`min_cli_version` 拦截或缺少报告令牌 | 查看 `error.message` / `details`（如网页 `report_url` 或 `--dry-run` 摘要） |
