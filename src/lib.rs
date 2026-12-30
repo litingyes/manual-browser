@@ -5,6 +5,7 @@ pub mod daemon;
 pub mod error;
 pub mod human;
 pub mod launcher;
+pub mod preset;
 pub mod snapshot;
 
 /// Embedded core skill markdown shipped inside the compiled binary.
