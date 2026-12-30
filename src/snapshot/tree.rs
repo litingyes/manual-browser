@@ -4,7 +4,9 @@ use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cdp::{CdpClient, FrameSession, FrameSessionTree, is_method_not_found};
+use crate::cdp::{
+    CdpClient, FrameSession, FrameSessionTree, is_method_not_found, is_session_gone_error,
+};
 use crate::error::{AppError, ErrorCode};
 use crate::human::Rect;
 
@@ -171,6 +173,13 @@ pub struct SnapshotOpts {
     pub max_depth: Option<usize>,
 }
 
+/// Cross-frame URLs and accessibility texts collected for site-preset handoff detection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageSignals {
+    pub urls: Vec<String>,
+    pub ax_texts: Vec<String>,
+}
+
 /// Result returned by [`capture_snapshot`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotResult {
@@ -182,6 +191,10 @@ pub struct SnapshotResult {
     pub text: String,
     pub is_delta: bool,
     pub ref_count: usize,
+    #[serde(skip)]
+    pub observed_urls: Vec<String>,
+    #[serde(skip)]
+    pub observed_ax_texts: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -312,13 +325,7 @@ pub async fn capture_snapshot(
     store: &mut SnapshotStore,
     opts: SnapshotOpts,
 ) -> Result<SnapshotResult, AppError> {
-    if frame_tree.is_target_gone() {
-        return Err(AppError::new(
-            ErrorCode::TabGone,
-            format!("pinned tab {} is gone", frame_tree.target_id()),
-        )
-        .with_hint("Run `manual-browser tab new` or switch to another owned tab."));
-    }
+    ensure_target_alive(frame_tree)?;
 
     let current_gen = frame_tree.main_nav_generation();
     if current_gen != store.last_nav_generation() {
@@ -343,6 +350,8 @@ pub async fn capture_snapshot(
     let mut main_ax = parse_session_ax_tree(main_sid, main_frame_id, true, &main_ax_raw);
 
     let oopif_sessions = frame_tree.child_sessions();
+    let observed_urls = collect_observed_urls(Some(&url), Some(&frame_tree_val), &oopif_sessions);
+    let mut observed_ax_texts = extract_handoff_texts_from_ax(&main_ax_raw);
     let oopif_frame_ids: HashSet<String> =
         oopif_sessions.iter().map(|s| s.frame_id.clone()).collect();
 
@@ -363,6 +372,7 @@ pub async fn capture_snapshot(
         if let Ok(raw) = cdp.ax_get_full_tree(main_sid, Some(&child_fid), None).await {
             let child_tree = parse_session_ax_tree(main_sid, &child_fid, false, &raw);
             if !child_tree.nodes.is_empty() {
+                observed_ax_texts.extend(extract_handoff_texts_from_ax(&raw));
                 if let Ok(owner_res) = cdp.dom_get_frame_owner(main_sid, &child_fid).await {
                     if let Some(owner_bid) = owner_res.get("backendNodeId").and_then(Value::as_i64)
                     {
@@ -390,6 +400,7 @@ pub async fn capture_snapshot(
         let Ok(ax_raw) = cdp.ax_get_full_tree(&session.session_id, None, None).await else {
             continue;
         };
+        observed_ax_texts.extend(extract_handoff_texts_from_ax(&ax_raw));
         let ax_tree = parse_session_ax_tree(&session.session_id, &session.frame_id, true, &ax_raw);
         prepared_oopifs.push(PreparedChildOopif {
             session,
@@ -526,7 +537,302 @@ pub async fn capture_snapshot(
         text,
         is_delta,
         ref_count: committed.len(),
+        observed_urls,
+        observed_ax_texts,
     })
+}
+
+fn ensure_target_alive(frame_tree: &FrameSessionTree) -> Result<(), AppError> {
+    if frame_tree.is_target_gone() {
+        return Err(AppError::new(
+            ErrorCode::TabGone,
+            format!("pinned tab {} is gone", frame_tree.target_id()),
+        )
+        .with_hint("Run `manual-browser tab new` or switch to another owned tab."));
+    }
+    Ok(())
+}
+
+/// Extracts trimmed, non-empty accessible names from non-ignored AX nodes whose role
+/// is relevant to handoff detection (`StaticText`, `alert`, `alertdialog`, `dialog`,
+/// `heading`, `checkbox`).
+pub fn extract_handoff_texts_from_ax(raw: &Value) -> Vec<String> {
+    let Some(nodes) = raw.get("nodes").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in nodes {
+        if item
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(role) = ax_value_string(item.get("role")) else {
+            continue;
+        };
+        let role_lower = role.to_ascii_lowercase();
+        if !matches!(
+            role_lower.as_str(),
+            "statictext" | "alert" | "alertdialog" | "dialog" | "heading" | "checkbox"
+        ) {
+            continue;
+        }
+        if let Some(name) = ax_value_string(item.get("name")) {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Finds the first non-ignored AX node whose boolean `focused` property is `true`,
+/// returning `(role, name)`.
+pub fn find_focused_ax_role_name(raw: &Value) -> Option<(String, String)> {
+    let nodes = raw.get("nodes").and_then(Value::as_array)?;
+    for item in nodes {
+        if item
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let is_focused = item
+            .get("properties")
+            .and_then(Value::as_array)
+            .is_some_and(|props| {
+                props.iter().any(|prop| {
+                    let is_focused_prop = prop
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| n.eq_ignore_ascii_case("focused"));
+                    let is_true = prop
+                        .get("value")
+                        .and_then(|v| v.get("value"))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                    is_focused_prop && is_true
+                })
+            });
+        if is_focused {
+            let role = ax_value_string(item.get("role")).unwrap_or_default();
+            let name = ax_value_string(item.get("name"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            return Some((role, name));
+        }
+    }
+    None
+}
+
+/// Collects main + cross-frame URLs and handoff-relevant AX text nodes across the main
+/// frame, same-origin subframes, and attached child OOPIF sessions using zero `Runtime.*` calls.
+pub async fn collect_page_signals(
+    cdp: &CdpClient,
+    frame_tree: &FrameSessionTree,
+) -> Result<PageSignals, AppError> {
+    ensure_target_alive(frame_tree)?;
+    let main_sid = frame_tree.page_session_id();
+    let main_frame_id = frame_tree.main_frame_id();
+
+    let (frame_tree_res, main_ax_res) = tokio::join!(
+        cdp.page_get_frame_tree(main_sid),
+        cdp.ax_get_full_tree(main_sid, None, None),
+    );
+    let frame_tree_val = frame_tree_res?;
+    let main_ax_raw = match main_ax_res {
+        Ok(raw) => Some(raw),
+        Err(err) if is_session_gone_error(&err) => return Err(err),
+        Err(_) => None,
+    };
+
+    let oopif_sessions = frame_tree.child_sessions();
+    let urls = collect_observed_urls(None, Some(&frame_tree_val), &oopif_sessions);
+    let mut ax_texts = main_ax_raw
+        .as_ref()
+        .map(extract_handoff_texts_from_ax)
+        .unwrap_or_default();
+
+    let child_trees = fetch_child_ax_trees(
+        cdp,
+        main_sid,
+        main_frame_id,
+        Some(&frame_tree_val),
+        main_ax_raw.as_ref(),
+        &oopif_sessions,
+    )
+    .await?;
+    for raw in child_trees {
+        ax_texts.extend(extract_handoff_texts_from_ax(&raw));
+    }
+
+    Ok(PageSignals { urls, ax_texts })
+}
+
+/// Searches the main frame, same-origin subframes, and attached child OOPIF sessions
+/// for the currently focused non-ignored AX node, returning `(role, name)`.
+pub async fn collect_focused_ax_node(
+    cdp: &CdpClient,
+    frame_tree: &FrameSessionTree,
+) -> Result<Option<(String, String)>, AppError> {
+    ensure_target_alive(frame_tree)?;
+    let main_sid = frame_tree.page_session_id();
+    let main_frame_id = frame_tree.main_frame_id();
+
+    let main_ax_raw = match cdp.ax_get_full_tree(main_sid, None, None).await {
+        Ok(raw) => {
+            if let Some(found) = find_focused_ax_role_name(&raw) {
+                return Ok(Some(found));
+            }
+            Some(raw)
+        }
+        Err(err) if is_session_gone_error(&err) => return Err(err),
+        Err(_) => None,
+    };
+
+    let oopif_sessions = frame_tree.child_sessions();
+    let frame_tree_val = match cdp.page_get_frame_tree(main_sid).await {
+        Ok(val) => Some(val),
+        Err(err) if is_session_gone_error(&err) => return Err(err),
+        Err(_) => None,
+    };
+
+    let child_trees = fetch_child_ax_trees(
+        cdp,
+        main_sid,
+        main_frame_id,
+        frame_tree_val.as_ref(),
+        main_ax_raw.as_ref(),
+        &oopif_sessions,
+    )
+    .await?;
+
+    for raw in child_trees {
+        if let Some(found) = find_focused_ax_role_name(&raw) {
+            return Ok(Some(found));
+        }
+    }
+
+    Ok(None)
+}
+
+async fn fetch_child_ax_trees(
+    cdp: &CdpClient,
+    main_sid: &str,
+    main_frame_id: &str,
+    frame_tree_val: Option<&Value>,
+    main_ax_raw: Option<&Value>,
+    oopif_sessions: &[FrameSession],
+) -> Result<Vec<Value>, AppError> {
+    let oopif_frame_ids: HashSet<String> =
+        oopif_sessions.iter().map(|s| s.frame_id.clone()).collect();
+    let mut same_origin_ids = Vec::new();
+    if let Some(ft_val) = frame_tree_val {
+        collect_same_origin_frames(
+            ft_val,
+            main_frame_id,
+            &oopif_frame_ids,
+            &mut same_origin_ids,
+        );
+    }
+
+    let mut targets: Vec<(String, Option<String>, bool)> = Vec::new();
+    for fid in same_origin_ids {
+        if main_ax_raw.is_some_and(|raw| raw_ax_has_nodes_for_frame(raw, &fid)) {
+            continue;
+        }
+        targets.push((main_sid.to_string(), Some(fid), true));
+    }
+    for session in oopif_sessions {
+        targets.push((session.session_id.clone(), None, false));
+    }
+
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let results = stream::iter(targets)
+        .map(|(sid, fid, is_main_session)| {
+            let cdp = cdp.clone();
+            async move {
+                let res = cdp.ax_get_full_tree(&sid, fid.as_deref(), None).await;
+                (is_main_session, res)
+            }
+        })
+        .buffered(BOX_MODEL_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut trees = Vec::with_capacity(results.len());
+    for (is_main_session, res) in results {
+        match res {
+            Ok(raw) => trees.push(raw),
+            Err(err) if is_main_session && is_session_gone_error(&err) => return Err(err),
+            Err(_) => {}
+        }
+    }
+    Ok(trees)
+}
+
+fn push_unique_url(urls: &mut Vec<String>, seen: &mut HashSet<String>, url: &str) {
+    let trimmed = url.trim();
+    if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+        urls.push(trimmed.to_string());
+    }
+}
+
+fn collect_frame_tree_urls(
+    frame_tree_val: &Value,
+    urls: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
+    fn walk(node: &Value, urls: &mut Vec<String>, seen: &mut HashSet<String>) {
+        if let Some(url) = node.pointer("/frame/url").and_then(Value::as_str) {
+            push_unique_url(urls, seen, url);
+        }
+        if let Some(children) = node.get("childFrames").and_then(Value::as_array) {
+            for child in children {
+                walk(child, urls, seen);
+            }
+        }
+    }
+
+    if let Some(root) = frame_tree_val.get("frameTree") {
+        walk(root, urls, seen);
+    }
+}
+
+fn collect_observed_urls(
+    primary_url: Option<&str>,
+    frame_tree_val: Option<&Value>,
+    oopif_sessions: &[FrameSession],
+) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(u) = primary_url {
+        push_unique_url(&mut urls, &mut seen, u);
+    }
+    if let Some(ft) = frame_tree_val {
+        collect_frame_tree_urls(ft, &mut urls, &mut seen);
+    }
+    for session in oopif_sessions {
+        push_unique_url(&mut urls, &mut seen, &session.url);
+    }
+    urls
+}
+
+fn raw_ax_has_nodes_for_frame(raw: &Value, frame_id: &str) -> bool {
+    raw.get("nodes")
+        .and_then(Value::as_array)
+        .is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|n| n.get("frameId").and_then(Value::as_str) == Some(frame_id))
+        })
 }
 
 struct BuildContext<'a> {
@@ -1597,5 +1903,157 @@ mod tests {
         assert_eq!(count_readable_words("  ...  "), 0);
         // 2 Latin words ("click", "now") + ceil(2 CJK chars / 1.8) = 2 + 2 = 4.
         assert_eq!(count_readable_words("click 按钮 now"), 4);
+    }
+
+    #[test]
+    fn test_extract_handoff_texts_filters_roles_and_ignored() {
+        let raw = serde_json::json!({
+            "nodes": [
+                {
+                    "nodeId": "1",
+                    "ignored": false,
+                    "role": { "value": "StaticText" },
+                    "name": { "value": "  Verify you are human  " }
+                },
+                {
+                    "nodeId": "2",
+                    "ignored": true,
+                    "role": { "value": "StaticText" },
+                    "name": { "value": "Hidden text" }
+                },
+                {
+                    "nodeId": "3",
+                    "ignored": false,
+                    "role": { "value": "alert" },
+                    "name": { "value": "Session expired" }
+                },
+                {
+                    "nodeId": "4",
+                    "ignored": false,
+                    "role": { "value": "AlertDialog" },
+                    "name": { "value": "Two-Factor Required" }
+                },
+                {
+                    "nodeId": "5",
+                    "ignored": false,
+                    "role": { "value": "dialog" },
+                    "name": { "value": "Sign in" }
+                },
+                {
+                    "nodeId": "6",
+                    "ignored": false,
+                    "role": { "value": "heading" },
+                    "name": { "value": "Security Check" }
+                },
+                {
+                    "nodeId": "7",
+                    "ignored": false,
+                    "role": { "value": "checkbox" },
+                    "name": { "value": "I am not a robot" }
+                },
+                {
+                    "nodeId": "8",
+                    "ignored": false,
+                    "role": { "value": "button" },
+                    "name": { "value": "Continue" }
+                },
+                {
+                    "nodeId": "9",
+                    "ignored": false,
+                    "role": { "value": "heading" },
+                    "name": { "value": "   " }
+                }
+            ]
+        });
+
+        let texts = extract_handoff_texts_from_ax(&raw);
+        assert_eq!(
+            texts,
+            vec![
+                "Verify you are human",
+                "Session expired",
+                "Two-Factor Required",
+                "Sign in",
+                "Security Check",
+                "I am not a robot",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_find_focused_ax_role_name() {
+        let raw = serde_json::json!({
+            "nodes": [
+                {
+                    "nodeId": "1",
+                    "ignored": true,
+                    "role": { "value": "button" },
+                    "name": { "value": "Ignored Focused" },
+                    "properties": [
+                        { "name": "focused", "value": { "value": true } }
+                    ]
+                },
+                {
+                    "nodeId": "2",
+                    "ignored": false,
+                    "role": { "value": "textbox" },
+                    "name": { "value": "Prompt" },
+                    "properties": [
+                        { "name": "focused", "value": { "value": false } }
+                    ]
+                },
+                {
+                    "nodeId": "3",
+                    "ignored": false,
+                    "role": { "value": "button" },
+                    "name": { "value": "Generate" },
+                    "properties": [
+                        { "name": "Focused", "value": { "value": true } }
+                    ]
+                }
+            ]
+        });
+
+        assert_eq!(
+            find_focused_ax_role_name(&raw),
+            Some(("button".to_string(), "Generate".to_string()))
+        );
+
+        let unfocused = serde_json::json!({
+            "nodes": [
+                {
+                    "nodeId": "1",
+                    "ignored": false,
+                    "role": { "value": "button" },
+                    "name": { "value": "Submit" },
+                    "properties": [
+                        { "name": "focused", "value": { "value": false } }
+                    ]
+                }
+            ]
+        });
+        assert_eq!(find_focused_ax_role_name(&unfocused), None);
+    }
+
+    #[test]
+    fn test_snapshot_result_json_omits_observed_signal_fields() {
+        let res = SnapshotResult {
+            url: "https://example.com".to_string(),
+            title: "Example".to_string(),
+            viewport: (1280.0, 720.0),
+            dpr: 2.0,
+            readable_words: 12,
+            text: "- button \"Go\" [@e1]".to_string(),
+            is_delta: false,
+            ref_count: 1,
+            observed_urls: vec!["https://example.com".to_string()],
+            observed_ax_texts: vec!["Go".to_string()],
+        };
+
+        let val = serde_json::to_value(&res).unwrap();
+        let obj = val.as_object().unwrap();
+        assert!(!obj.contains_key("observed_urls"));
+        assert!(!obj.contains_key("observed_ax_texts"));
+        assert_eq!(obj.len(), 8);
     }
 }
