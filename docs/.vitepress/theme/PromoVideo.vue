@@ -27,27 +27,25 @@ const props = defineProps<{
 
 const { lang } = useData()
 
-const pageLocale = computed<PromoLang>(() => {
+const resolvedLocale = computed<PromoLang>(() => {
   if (props.locale) return props.locale
   return lang.value.toLowerCase().startsWith('zh') ? 'zh' : 'en'
 })
 
-const videoLang = ref<PromoLang>(pageLocale.value)
 const videoRef = ref<HTMLVideoElement | null>(null)
 const containerRef = ref<HTMLElement | null>(null)
 
 const hasStarted = ref(false)
-const isPlaying = ref(false)
 const currentTime = ref(0)
 const isDeferred = ref(false)
 
 let observer: IntersectionObserver | null = null
 
-const isZhUI = computed(() => videoLang.value === 'zh')
+const isZh = computed(() => resolvedLocale.value === 'zh')
 
 const videoSrc = computed(() =>
   withBase(
-    videoLang.value === 'zh'
+    isZh.value
       ? '/media/manual-browser-promo-zh.mp4'
       : '/media/manual-browser-promo-en.mp4',
   ),
@@ -56,26 +54,26 @@ const videoSrc = computed(() =>
 const posterSrc = computed(() => withBase('/media/manual-browser-promo-poster.jpg'))
 
 const titleText = computed(() =>
-  isZhUI.value ? '45 秒实景演示：拟人操作本官网' : 'See manual-browser Drive This Site',
+  isZh.value ? '45 秒实景演示：拟人操作本官网' : 'See manual-browser Drive This Site',
 )
 
 const playButtonLabel = computed(() =>
-  isZhUI.value ? '播放 45 秒演示' : 'Play 45s Demo',
+  isZh.value ? '播放 45 秒演示' : 'Play 45s Demo',
 )
 
 const playAriaLabel = computed(() =>
-  isZhUI.value
+  isZh.value
     ? '播放 manual-browser 中文 45 秒实景演示视频'
     : 'Play manual-browser 45-second demo video',
 )
 
 const captionText = computed(() =>
-  isZhUI.value
+  isZh.value
     ? '视频中所有网页画面与 @eN 标注图均由 manual-browser 实时驱动 manual-browser.vercel.app 采集生成。'
     : 'Every browser frame and @eN annotation in this demo was captured live by manual-browser driving manual-browser.vercel.app.',
 )
 
-const openLinkLabel = computed(() => (isZhUI.value ? '新标签打开 MP4 ↗' : 'Open MP4 ↗'))
+const openLinkLabel = computed(() => (isZh.value ? '新标签打开 MP4 ↗' : 'Open MP4 ↗'))
 
 const activeChapterSeconds = computed(() => {
   let active = CHAPTERS[0].seconds
@@ -146,51 +144,8 @@ async function seekToChapter(seconds: number) {
   }
 }
 
-async function switchVideoLang(nextLang: PromoLang) {
-  if (videoLang.value === nextLang) return
-  const el = videoRef.value
-  const wasPlaying = isPlaying.value
-  const resumeAt = hasStarted.value && el ? el.currentTime : 0
-
-  videoLang.value = nextLang
-  await nextTick()
-
-  const updated = videoRef.value
-  if (!updated) return
-
-  if (isDeferred.value) {
-    updated.dataset.src = videoSrc.value
-    return
-  }
-
-  if (hasStarted.value) {
-    updated.load()
-    await waitForMetadata(updated)
-    if (resumeAt > 0 && Number.isFinite(updated.duration)) {
-      updated.currentTime = Math.min(resumeAt, Math.max(0, updated.duration - 0.1))
-      currentTime.value = updated.currentTime
-    }
-    if (wasPlaying) {
-      try {
-        await updated.play()
-      } catch {
-        // Native controls remain ready.
-      }
-    }
-  }
-}
-
 function onPlay() {
   hasStarted.value = true
-  isPlaying.value = true
-}
-
-function onPause() {
-  isPlaying.value = false
-}
-
-function onEnded() {
-  isPlaying.value = false
 }
 
 function onTimeUpdate() {
@@ -199,10 +154,18 @@ function onTimeUpdate() {
   currentTime.value = el.currentTime
 }
 
-watch(pageLocale, (next) => {
-  if (!hasStarted.value) {
-    videoLang.value = next
+watch(resolvedLocale, async () => {
+  hasStarted.value = false
+  currentTime.value = 0
+  await nextTick()
+  const el = videoRef.value
+  if (!el) return
+  if (isDeferred.value) {
+    el.dataset.src = videoSrc.value
+    return
   }
+  el.pause()
+  el.load()
 })
 
 onMounted(() => {
@@ -250,32 +213,8 @@ onBeforeUnmount(() => {
       <div class="promo-heading">
         <span class="promo-dot" aria-hidden="true"></span>
         <span class="promo-title">{{ titleText }}</span>
-        <span class="promo-meta">0:45 · 1080p</span>
       </div>
-      <div
-        class="promo-lang-switch"
-        role="group"
-        :aria-label="isZhUI ? '切换视频语言' : 'Switch video language'"
-      >
-        <button
-          type="button"
-          class="promo-lang-btn"
-          :class="{ 'is-active': videoLang === 'en' }"
-          :aria-pressed="videoLang === 'en'"
-          @click="switchVideoLang('en')"
-        >
-          EN
-        </button>
-        <button
-          type="button"
-          class="promo-lang-btn"
-          :class="{ 'is-active': videoLang === 'zh' }"
-          :aria-pressed="videoLang === 'zh'"
-          @click="switchVideoLang('zh')"
-        >
-          中文
-        </button>
-      </div>
+      <span class="promo-meta">0:45 · 1080p</span>
     </div>
 
     <div class="promo-stage">
@@ -291,8 +230,6 @@ onBeforeUnmount(() => {
         :poster="isDeferred ? undefined : posterSrc"
         :src="isDeferred ? undefined : videoSrc"
         @play="onPlay"
-        @pause="onPause"
-        @ended="onEnded"
         @timeupdate="onTimeUpdate"
       ></video>
 
@@ -319,7 +256,7 @@ onBeforeUnmount(() => {
 
     <nav
       class="promo-chapters"
-      :aria-label="isZhUI ? '视频章节导航' : 'Video chapters'"
+      :aria-label="isZh ? '视频章节导航' : 'Video chapters'"
     >
       <button
         v-for="ch in CHAPTERS"
@@ -331,7 +268,7 @@ onBeforeUnmount(() => {
         @click="seekToChapter(ch.seconds)"
       >
         <span class="promo-chapter-stamp">{{ ch.stamp }}</span>
-        <span class="promo-chapter-label">{{ isZhUI ? ch.zh : ch.en }}</span>
+        <span class="promo-chapter-label">{{ isZh ? ch.zh : ch.en }}</span>
       </button>
     </nav>
 
