@@ -29,6 +29,7 @@ impl Drop for TempHome {
 
 fn run_cli(home: &TempHome, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_manual-browser"))
+        .current_dir(&home.0)
         .env("MANUAL_BROWSER_HOME", &home.0)
         .args(args)
         .output()
@@ -137,4 +138,142 @@ fn test_close_cleans_stale_ipc_files_without_spawning() {
     assert_eq!(val["data"]["already_stopped"], true);
     assert!(!sock.exists(), "stale socket file should be cleaned up");
     assert!(!ready.exists(), "stale ready marker should be cleaned up");
+}
+
+#[test]
+fn test_preset_cli_subcommands_no_spawn() {
+    let home = TempHome::new("presetcli");
+
+    // 1. `preset init` creates valid starter preset.toml + guide.md in user root.
+    let init_out = run_cli(
+        &home,
+        &[
+            "--json",
+            "preset",
+            "init",
+            "my-site",
+            "--domain",
+            "app.example.com",
+            "--user",
+        ],
+    );
+    assert!(
+        init_out.status.success(),
+        "preset init failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&init_out.stdout),
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let init_val: Value = serde_json::from_slice(&init_out.stdout).unwrap();
+    assert_eq!(init_val["ok"], true);
+    assert_eq!(init_val["data"]["name"], "my-site");
+    let toml_path = PathBuf::from(init_val["data"]["toml_path"].as_str().unwrap());
+    let guide_path = PathBuf::from(init_val["data"]["guide_path"].as_str().unwrap());
+    assert!(toml_path.is_file(), "preset.toml should exist");
+    assert!(guide_path.is_file(), "guide.md should exist");
+
+    // 2. `preset list --json` lists the newly created valid preset.
+    let list_out = run_cli(&home, &["--json", "preset", "list"]);
+    assert!(
+        list_out.status.success(),
+        "preset list failed: stderr={}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let list_val: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_val["ok"], true);
+    let presets = list_val["data"]["presets"].as_array().unwrap();
+    let my_site = presets
+        .iter()
+        .find(|p| p["name"] == "my-site")
+        .expect("preset list must include my-site");
+    assert_eq!(my_site["valid"], true);
+    assert_eq!(my_site["source"], "user");
+
+    // 3. `preset validate` exits 0 for valid preset and exit code 2 for invalid preset.
+    let validate_ok = run_cli(&home, &["--json", "preset", "validate", "my-site"]);
+    assert!(
+        validate_ok.status.success(),
+        "preset validate valid failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&validate_ok.stdout),
+        String::from_utf8_lossy(&validate_ok.stderr)
+    );
+    let val_ok: Value = serde_json::from_slice(&validate_ok.stdout).unwrap();
+    assert_eq!(val_ok["ok"], true);
+    assert_eq!(val_ok["data"]["valid"], true);
+
+    // 4. `preset guide` prints guide.md content.
+    let guide_out = run_cli(&home, &["--json", "preset", "guide", "my-site"]);
+    assert!(
+        guide_out.status.success(),
+        "preset guide failed: stderr={}",
+        String::from_utf8_lossy(&guide_out.stderr)
+    );
+    let guide_val: Value = serde_json::from_slice(&guide_out.stdout).unwrap();
+    assert_eq!(guide_val["ok"], true);
+    let guide_content = guide_val["data"]["content"].as_str().unwrap();
+    assert!(guide_content.contains("my-site"));
+    assert!(guide_content.contains("app.example.com"));
+
+    // Corrupt preset.toml and verify `preset validate` exits 2 with preset_invalid.
+    let original_toml = std::fs::read_to_string(&toml_path).unwrap();
+    std::fs::write(&toml_path, "schema_version = 999\nname = \"my-site\"\n").unwrap();
+    let validate_bad = run_cli(&home, &["--json", "preset", "validate", "my-site"]);
+    assert_eq!(validate_bad.status.code(), Some(2));
+    let val_bad: Value = serde_json::from_slice(&validate_bad.stdout).unwrap();
+    assert_eq!(val_bad["ok"], false);
+    assert_eq!(val_bad["error"]["code"], "preset_invalid");
+    std::fs::write(&toml_path, original_toml).unwrap();
+
+    // 5. `preset explore start` fails non-zero with `--explore open` hint and spawns nothing.
+    let explore_out = run_cli(
+        &home,
+        &[
+            "--isolated",
+            "--chrome-path",
+            "/nonexistent/chrome",
+            "--json",
+            "preset",
+            "explore",
+            "start",
+        ],
+    );
+    assert!(!explore_out.status.success());
+    let explore_val: Value = serde_json::from_slice(&explore_out.stdout).unwrap();
+    assert_eq!(explore_val["ok"], false);
+    assert_eq!(explore_val["error"]["code"], "daemon_error");
+    assert!(
+        explore_val["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("--explore open")),
+        "expected --explore open hint, got {explore_val}"
+    );
+    assert!(
+        !home.0.join("sessions").exists(),
+        "preset explore start must not spawn daemon/session directory"
+    );
+
+    // 6. `skills get preset-author` prints embedded preset authoring skill.
+    let skill_out = run_cli(&home, &["--json", "skills", "get", "preset-author"]);
+    assert!(
+        skill_out.status.success(),
+        "skills get preset-author failed: stderr={}",
+        String::from_utf8_lossy(&skill_out.stderr)
+    );
+    let skill_val: Value = serde_json::from_slice(&skill_out.stdout).unwrap();
+    assert_eq!(skill_val["ok"], true);
+    assert_eq!(skill_val["data"]["name"], "preset-author");
+    assert!(
+        skill_val["data"]["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("preset draft"))
+    );
+
+    // 7. `--no-preset` flag is rejected with exit code 2.
+    let no_preset_out = run_cli(&home, &["--no-preset", "status"]);
+    assert_eq!(
+        no_preset_out.status.code(),
+        Some(2),
+        "expected exit code 2 for --no-preset, got {:?}, stderr={}",
+        no_preset_out.status.code(),
+        String::from_utf8_lossy(&no_preset_out.stderr)
+    );
 }
