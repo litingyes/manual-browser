@@ -35,7 +35,13 @@ Keep one session cleanly configured; use `manual-browser close` (or `--all`) whe
 ## Site Presets (`--preset`)
 
 - Sessions auto-match site presets by target hostname or bind explicitly via `--preset <name>` (`MANUAL_BROWSER_PRESET`).
-- When a preset attaches, read its playbook with `manual-browser preset guide <name>`. Inspect available presets with `manual-browser preset list` and `preset show <name>`.
+- When a preset attaches, read its playbook with `manual-browser preset guide <name>`. Inspect available presets with `manual-browser preset list` and `preset show <name>` (watch for 90-day `stale_warning` notices).
+- Community discovery & reuse (GitHub-backed Registry and `github:` direct installs only; npm/crates sources are unsupported):
+  - `manual-browser preset search [query] [--domain <host>] [--tag <tag>] [--status <healthy|suspect|broken>]`
+  - `manual-browser preset install <name[@rev]|github:owner/repo[/subdir][@ref]> --dry-run` — inspect the security audit summary first, get user approval, then re-run with `--yes`.
+  - `manual-browser preset verify [<name>] [--live] [--strict]` — audit schema, privacy/security lint rules, and live page rule matches.
+  - `manual-browser preset update [<name> | --all]` and `manual-browser preset remove <name> --yes`.
+  - `manual-browser preset report <name> --status <working|broken> [--reason <...>] [--note <text>]` — report broken or working presets cleanly without secrets/PII.
 - If a session pauses for human sign-in, 2FA, or verification (`handoff_required`), ask the user to complete it in the browser and then run `manual-browser preset resume`.
 
 ## Error Recovery

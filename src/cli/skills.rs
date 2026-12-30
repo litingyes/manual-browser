@@ -52,6 +52,8 @@ mod tests {
         assert!(CORE_SKILL_MD.contains("tab_gone"));
         assert!(CORE_SKILL_MD.contains("occluded"));
         assert!(CORE_SKILL_MD.contains("chrome://inspect/#remote-debugging"));
+        assert!(CORE_SKILL_MD.contains("preset install"));
+        assert!(CORE_SKILL_MD.contains("preset report"));
         assert!(!CORE_SKILL_MD.contains("MANUAL_BROWSER_DEBUG_INSTANT"));
 
         let lower = CORE_SKILL_MD.to_ascii_lowercase();
@@ -84,8 +86,10 @@ mod tests {
         assert_eq!(author["content"], crate::PRESET_AUTHOR_SKILL_MD);
 
         assert!(crate::PRESET_AUTHOR_SKILL_MD.contains("--explore"));
+        assert!(crate::PRESET_AUTHOR_SKILL_MD.contains("explore capture"));
         assert!(crate::PRESET_AUTHOR_SKILL_MD.contains("preset draft"));
         assert!(crate::PRESET_AUTHOR_SKILL_MD.contains("preset validate"));
+        assert!(crate::PRESET_AUTHOR_SKILL_MD.contains("preset verify"));
         assert!(crate::PRESET_AUTHOR_SKILL_MD.contains("handoff_required"));
         assert!(!crate::PRESET_AUTHOR_SKILL_MD.contains("MANUAL_BROWSER_DEBUG_INSTANT"));
 
