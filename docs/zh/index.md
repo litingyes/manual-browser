@@ -29,6 +29,10 @@ features:
     details: 跨主文档与跨域 OOPIF 的紧凑 @eN 无障碍树快照、--delta 增量差异、纯 CDP 漂移与遮挡检查、离屏 PNG 标注、--json 结构化输出及内置版本同步 Skills。
 ---
 
+## 45 秒看懂拟人操作 {#demo}
+
+<PromoVideo />
+
 ## 快速安装
 
 ::: code-group

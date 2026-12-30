@@ -29,6 +29,10 @@ features:
     details: Compact @eN accessibility trees across main frames and cross-origin OOPIFs, --delta diffs, pure-CDP drift and occlusion checks, offscreen PNG annotations, --json envelopes, and embedded skills.
 ---
 
+## See It Act Manual {#demo}
+
+<PromoVideo />
+
 ## Install in Seconds
 
 ::: code-group

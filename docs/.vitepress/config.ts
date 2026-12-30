@@ -11,6 +11,26 @@ export default defineConfig({
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
     ['link', { rel: 'apple-touch-icon', sizes: '180x180', href: '/apple-touch-icon.png' }],
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:title', content: 'manual-browser — Browser automation that acts manual.' }],
+    [
+      'meta',
+      {
+        property: 'og:description',
+        content: 'Human-paced CLI for AI agents on your local Chrome. Pure CDP, zero Runtime.enable, zero DOM injection.',
+      },
+    ],
+    ['meta', { property: 'og:image', content: 'https://manual-browser.vercel.app/media/manual-browser-promo-poster.jpg' }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+    ['meta', { name: 'twitter:title', content: 'manual-browser — Browser automation that acts manual.' }],
+    [
+      'meta',
+      {
+        name: 'twitter:description',
+        content: 'Human-paced CLI for AI agents on your local Chrome. Pure CDP, zero Runtime.enable, zero DOM injection.',
+      },
+    ],
+    ['meta', { name: 'twitter:image', content: 'https://manual-browser.vercel.app/media/manual-browser-promo-poster.jpg' }],
   ],
 
   themeConfig: {
