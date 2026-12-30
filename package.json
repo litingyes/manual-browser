@@ -9,6 +9,7 @@
     "check:npm": "node scripts/sync-npm-packages.mjs --check",
     "test:npm": "node scripts/test-npm-shim.mjs",
     "test:changelog": "node scripts/test-changelog.mjs",
+    "test:blog": "node scripts/test-blog.mjs",
     "check:changelog": "node scripts/verify-changelogs.mjs"
   }
 }

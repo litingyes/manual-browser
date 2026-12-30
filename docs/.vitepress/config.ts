@@ -69,6 +69,11 @@ export default defineConfig({
             activeMatch: '^/reference/cli',
           },
           {
+            text: 'Blog',
+            link: '/blog/',
+            activeMatch: '^/blog(?:/|$)',
+          },
+          {
             text: 'Changelog',
             link: '/changelog',
             activeMatch: '^/changelog',
@@ -130,6 +135,11 @@ export default defineConfig({
             text: 'CLI 参考',
             link: '/zh/reference/cli',
             activeMatch: '^/zh/reference/cli',
+          },
+          {
+            text: '博客',
+            link: '/zh/blog/',
+            activeMatch: '^/zh/blog(?:/|$)',
           },
           {
             text: '更新日志',
