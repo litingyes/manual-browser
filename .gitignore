@@ -10,3 +10,4 @@ video/
 .DS_Store
 *.log
 video
+.wrangler/
