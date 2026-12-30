@@ -1,7 +1,9 @@
+pub mod ledger;
 pub mod loader;
 pub mod matcher;
 pub mod schema;
 
+pub use ledger::{LedgerCheckOutcome, LedgerScope, LedgerUsage, PresetLedger};
 pub use loader::{
     discover_presets, find_project_presets_dir, load_preset_by_name, load_preset_from_dir,
     match_presets_for_host, AutoMatchResult, DiscoveredPresetEntry, LoadedPresetHandle,

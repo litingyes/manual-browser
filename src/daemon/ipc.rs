@@ -23,6 +23,8 @@ pub const DAEMON_ALREADY_RUNNING_REASON: &str = "already_running";
 #[cfg(unix)]
 const MAX_UNIX_SOCKET_PATH_LEN: usize = 103;
 #[cfg(unix)]
+const FLOCK_SH: std::ffi::c_int = 1;
+#[cfg(unix)]
 const FLOCK_EX: std::ffi::c_int = 2;
 #[cfg(unix)]
 const FLOCK_NB: std::ffi::c_int = 4;
@@ -74,7 +76,7 @@ pub fn session_dir(home: &Path, session: &SessionId) -> PathBuf {
     home.join("sessions").join(session.as_str())
 }
 
-fn fnv1a_64(input: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64(input: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in input {
         hash ^= byte as u64;
@@ -151,23 +153,26 @@ pub fn screenshots_dir(home: &Path) -> PathBuf {
     home.join("screenshots")
 }
 
-/// Ensures the session directory exists with restrictive permissions on Unix (`0700`).
-pub fn ensure_session_dir(home: &Path, session: &SessionId) -> Result<PathBuf, AppError> {
-    let dir = session_dir(home, session);
-    std::fs::create_dir_all(&dir).map_err(|err| {
+/// Ensures a directory exists with restrictive permissions on Unix (`0700`).
+pub(crate) fn ensure_private_dir(dir: &Path, label: &str) -> Result<(), AppError> {
+    std::fs::create_dir_all(dir).map_err(|err| {
         AppError::new(
             ErrorCode::DaemonError,
-            format!(
-                "failed to create session directory {}: {err}",
-                dir.display()
-            ),
+            format!("failed to create {label} {}: {err}", dir.display()),
         )
     })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
+    Ok(())
+}
+
+/// Ensures the session directory exists with restrictive permissions on Unix (`0700`).
+pub fn ensure_session_dir(home: &Path, session: &SessionId) -> Result<PathBuf, AppError> {
+    let dir = session_dir(home, session);
+    ensure_private_dir(&dir, "session directory")?;
     Ok(dir)
 }
 
@@ -411,13 +416,119 @@ pub async fn terminate_pid_gracefully(pid: u32, wait_timeout: Duration) {
     }
 }
 
-struct LockFileGuard {
+pub(crate) struct LockFileGuard {
     #[cfg(unix)]
     file: std::fs::File,
     #[cfg(not(unix))]
     path: PathBuf,
     #[cfg(not(unix))]
     token: String,
+}
+
+impl LockFileGuard {
+    /// Non-blocking attempt to acquire an advisory OS lock file (`flock(2)` on Unix,
+    /// `create_new` lock file on Windows). Returns `Ok(None)` when contended.
+    pub(crate) fn try_acquire(
+        path: &Path,
+        shared: bool,
+        label: &str,
+    ) -> Result<Option<Self>, AppError> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(|err| {
+                    AppError::new(
+                        ErrorCode::DaemonError,
+                        format!("failed to open {label} {}: {err}", path.display()),
+                    )
+                })?;
+
+            let op = if shared { FLOCK_SH } else { FLOCK_EX };
+            // SAFETY: `file` is a valid open descriptor; non-blocking flock never stalls the caller.
+            let rc = unsafe { flock(file.as_raw_fd(), op | FLOCK_NB) };
+            if rc == 0 {
+                if !shared {
+                    let _ = file.set_len(0);
+                    let _ = file.seek(SeekFrom::Start(0));
+                    let body = format!("{}\n", std::process::id());
+                    let _ = file.write_all(body.as_bytes());
+                    let _ = file.sync_all();
+                }
+                return Ok(Some(Self { file }));
+            }
+
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                Ok(None)
+            } else {
+                Err(AppError::new(
+                    ErrorCode::DaemonError,
+                    format!("failed to flock {label} {}: {err}", path.display()),
+                ))
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = shared;
+            let token = Uuid::new_v4().to_string();
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            match opts.open(path) {
+                Ok(mut file) => {
+                    let body = format!("{}\n{}\n", std::process::id(), token);
+                    let _ = file.write_all(body.as_bytes());
+                    let _ = file.sync_all();
+                    Ok(Some(Self {
+                        path: path.to_path_buf(),
+                        token,
+                    }))
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+                Err(err) => Err(AppError::new(
+                    ErrorCode::DaemonError,
+                    format!("failed to create {label} {}: {err}", path.display()),
+                )),
+            }
+        }
+    }
+
+    /// Blocking lock acquisition with bounded retry sleep for short synchronous critical sections.
+    pub(crate) fn acquire_blocking(
+        path: &Path,
+        shared: bool,
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Self, AppError> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(guard) = Self::try_acquire(path, shared, label)? {
+                return Ok(guard);
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return Err(AppError::new(
+                    ErrorCode::DaemonError,
+                    format!(
+                        "timed out waiting for {label} {} after {}ms",
+                        path.display(),
+                        timeout.as_millis()
+                    ),
+                ));
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            std::thread::sleep(remaining.min(Duration::from_millis(25)));
+        }
+    }
 }
 
 impl Drop for LockFileGuard {
@@ -487,104 +598,27 @@ impl SessionLock {
                 )
             })?;
 
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            use std::os::unix::fs::OpenOptionsExt;
-
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .open(&path)
-                .map_err(|err| {
-                    AppError::new(
-                        ErrorCode::DaemonError,
-                        format!("failed to open daemon lock {}: {err}", path.display()),
-                    )
-                })?;
-
-            loop {
-                // SAFETY: `file` is a valid open descriptor; non-blocking exclusive flock never blocks executor.
-                let rc = unsafe { flock(file.as_raw_fd(), FLOCK_EX | FLOCK_NB) };
-                if rc == 0 {
-                    let _ = file.set_len(0);
-                    let _ = file.seek(SeekFrom::Start(0));
-                    let body = format!("{}\n", std::process::id());
-                    let _ = file.write_all(body.as_bytes());
-                    let _ = file.sync_all();
-                    return Ok(Self {
-                        _file: LockFileGuard { file },
-                        _in_process: in_process,
-                    });
-                }
-
-                let err = std::io::Error::last_os_error();
-                if err.kind() != std::io::ErrorKind::WouldBlock {
-                    return Err(AppError::new(
-                        ErrorCode::DaemonError,
-                        format!("failed to flock daemon lock {}: {err}", path.display()),
-                    ));
-                }
-
-                let now = tokio::time::Instant::now();
-                if now >= deadline {
-                    return Err(AppError::new(
-                        ErrorCode::DaemonError,
-                        format!(
-                            "timed out waiting for daemon lock {} after {}ms",
-                            path.display(),
-                            timeout.as_millis()
-                        ),
-                    ));
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
+        loop {
+            if let Some(file_guard) = LockFileGuard::try_acquire(&path, false, "daemon lock")? {
+                return Ok(Self {
+                    _file: file_guard,
+                    _in_process: in_process,
+                });
             }
-        }
-
-        #[cfg(not(unix))]
-        {
-            let token = Uuid::new_v4().to_string();
-            loop {
-                let mut opts = std::fs::OpenOptions::new();
-                opts.write(true).create_new(true);
-                match opts.open(&path) {
-                    Ok(mut file) => {
-                        let body = format!("{}\n{}\n", std::process::id(), token);
-                        let _ = file.write_all(body.as_bytes());
-                        let _ = file.sync_all();
-                        return Ok(Self {
-                            _file: LockFileGuard { path, token },
-                            _in_process: in_process,
-                        });
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let now = tokio::time::Instant::now();
-                        if now >= deadline {
-                            return Err(AppError::new(
-                                ErrorCode::DaemonError,
-                                format!(
-                                    "timed out waiting for daemon lock {} after {}ms",
-                                    path.display(),
-                                    timeout.as_millis()
-                                ),
-                            ));
-                        }
-                        // Never steal a lock after a short timeout; always back off before retrying.
-                        let remaining = deadline.saturating_duration_since(now);
-                        tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
-                    }
-                    Err(err) => {
-                        return Err(AppError::new(
-                            ErrorCode::DaemonError,
-                            format!("failed to create daemon lock {}: {err}", path.display()),
-                        ));
-                    }
-                }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(AppError::new(
+                    ErrorCode::DaemonError,
+                    format!(
+                        "timed out waiting for daemon lock {} after {}ms",
+                        path.display(),
+                        timeout.as_millis()
+                    ),
+                ));
             }
+            // Never steal a lock after a short timeout; always back off before retrying.
+            let remaining = deadline.saturating_duration_since(now);
+            tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
         }
     }
 }
