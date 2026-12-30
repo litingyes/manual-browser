@@ -27,9 +27,9 @@ pub use lint::{
     strip_invisible_and_bidi,
 };
 pub use loader::{
+    AutoMatchResult, DiscoveredPresetEntry, LoadedPresetHandle, PresetSource, PresetWarning,
     discover_presets, find_project_presets_dir, is_symlink_or_exists, load_preset_by_name,
-    load_preset_from_dir, match_presets_for_host, AutoMatchResult, DiscoveredPresetEntry,
-    LoadedPresetHandle, PresetSource, PresetWarning,
+    load_preset_from_dir, match_presets_for_host,
 };
 pub use matcher::{
     canonicalize_url_for_glob, extract_host_from_glob, host_matches_pattern,
@@ -59,9 +59,9 @@ pub use registry::{
     validate_github_ref, validate_registry_url, validate_rev,
 };
 pub use schema::{
-    parse_and_compile_preset, validate_preset_toml, AccessConfig, ActionCommand, ActionRule,
-    ActionRuleMode, BudgetConfig, CompiledActionRule, CompiledPreset, MinIntervalBehavior,
-    PresetName, PresetSpec, ValidationReport,
+    AccessConfig, ActionCommand, ActionRule, ActionRuleMode, BudgetConfig, CompiledActionRule,
+    CompiledPreset, MinIntervalBehavior, PresetName, PresetSpec, ValidationReport,
+    parse_and_compile_preset, validate_preset_toml,
 };
 pub use verify::{
     LiveAuditReport, LiveRuleAudit, MAX_EXPECTED_RULE_MATCHES, MAX_RULE_SAMPLES,

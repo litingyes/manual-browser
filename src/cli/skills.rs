@@ -35,8 +35,9 @@ pub fn get_skill(name: &str) -> Result<Value, AppError> {
             "content": PRESET_AUTHOR_SKILL_MD,
         })),
         other => Err(
-            AppError::new(ErrorCode::InvalidArgs, format!("unknown skill: {other:?}"))
-                .with_hint("Run `manual-browser skills list` to see available skills (core, preset-author)."),
+            AppError::new(ErrorCode::InvalidArgs, format!("unknown skill: {other:?}")).with_hint(
+                "Run `manual-browser skills list` to see available skills (core, preset-author).",
+            ),
         ),
     }
 }

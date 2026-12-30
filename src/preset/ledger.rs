@@ -112,7 +112,12 @@ impl PresetLedger {
     ///
     /// When `persist_windows` is `false` or `mode` is [`ConnectionMode::Isolated`],
     /// state remains purely in-memory with zero filesystem writes.
-    pub fn new(home: &Path, preset_name: &str, mode: &ConnectionMode, persist_windows: bool) -> Self {
+    pub fn new(
+        home: &Path,
+        preset_name: &str,
+        mode: &ConnectionMode,
+        persist_windows: bool,
+    ) -> Self {
         let ledger_path = compute_ledger_path(home, preset_name, mode, persist_windows);
 
         Self {
@@ -208,7 +213,14 @@ impl PresetLedger {
         budget: &BudgetConfig,
         matched_cooldown_rules: &[&CompiledActionRule],
     ) -> Result<LedgerCheckOutcome, AppError> {
-        self.with_read_state(|state| Ok(evaluate_limits(state, now_ms, budget, matched_cooldown_rules)))
+        self.with_read_state(|state| {
+            Ok(evaluate_limits(
+                state,
+                now_ms,
+                budget,
+                matched_cooldown_rules,
+            ))
+        })
     }
 
     fn with_read_state<T>(
@@ -353,7 +365,10 @@ fn ensure_ledger_parent_dirs(ledger_path: &Path) -> Result<(), AppError> {
     let parent = ledger_path.parent().ok_or_else(|| {
         AppError::new(
             ErrorCode::DaemonError,
-            format!("preset ledger path has no parent directory: {}", ledger_path.display()),
+            format!(
+                "preset ledger path has no parent directory: {}",
+                ledger_path.display()
+            ),
         )
     })?;
     if let Some(grandparent) = parent.parent() {
@@ -373,11 +388,7 @@ fn in_process_ledger_lock(lock_path: &Path) -> Arc<Mutex<()>> {
     };
     let map = IN_PROCESS_LEDGER_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        guard
-            .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    )
+    Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
 fn with_ledger_lock<T>(
@@ -387,8 +398,12 @@ fn with_ledger_lock<T>(
 ) -> Result<T, AppError> {
     let proc_mutex = in_process_ledger_lock(lock_path);
     let _proc_guard = proc_mutex.lock().unwrap_or_else(|e| e.into_inner());
-    let _file_guard =
-        LockFileGuard::acquire_blocking(lock_path, shared, LEDGER_LOCK_TIMEOUT, "preset ledger lock")?;
+    let _file_guard = LockFileGuard::acquire_blocking(
+        lock_path,
+        shared,
+        LEDGER_LOCK_TIMEOUT,
+        "preset ledger lock",
+    )?;
     let result = f();
     // Drop `_file_guard` before `_proc_guard` so the OS lock clears before waking local waiters.
     drop(_file_guard);
@@ -420,9 +435,8 @@ fn read_disk_state_locked(path: &Path) -> Result<PersistedLedger, AppError> {
         }
     };
 
-    let state: PersistedLedger = serde_json::from_slice(&bytes).map_err(|err| {
-        corrupt_ledger_error(path, format!("invalid JSON: {err}"))
-    })?;
+    let state: PersistedLedger = serde_json::from_slice(&bytes)
+        .map_err(|err| corrupt_ledger_error(path, format!("invalid JSON: {err}")))?;
     if state.schema_version != LEDGER_SCHEMA_VERSION {
         return Err(corrupt_ledger_error(
             path,
@@ -448,7 +462,9 @@ fn corrupt_ledger_error(path: &Path, reason: String) -> AppError {
 
 fn append_event(state: &mut PersistedLedger, now_ms: u64, matched_cooldown_rule_ids: &[String]) {
     state.schema_version = LEDGER_SCHEMA_VERSION;
-    state.writes.retain(|&ts| now_ms.saturating_sub(ts) < DAY_MS);
+    state
+        .writes
+        .retain(|&ts| now_ms.saturating_sub(ts) < DAY_MS);
     state.writes.push(now_ms);
 
     for timestamps in state.rules.values_mut() {
@@ -606,7 +622,9 @@ fn evaluate_limits(
         if min_ms > 0 {
             if let Some(remaining_ms) = interval_remaining_ms(&state.writes, now_ms, min_ms) {
                 return match budget.on_min_interval {
-                    MinIntervalBehavior::Sleep => LedgerCheckOutcome::MinIntervalWait { remaining_ms },
+                    MinIntervalBehavior::Sleep => {
+                        LedgerCheckOutcome::MinIntervalWait { remaining_ms }
+                    }
                     MinIntervalBehavior::Reject => LedgerCheckOutcome::RateLimited {
                         scope: "budget_min_interval".to_string(),
                         rule_id: None,
@@ -750,7 +768,12 @@ mode = "cooldown"
 
         assert_eq!(work_scope, work_abs_scope);
         assert_eq!(default_scope.as_str().len(), 16);
-        assert!(default_scope.as_str().chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(
+            default_scope
+                .as_str()
+                .chars()
+                .all(|c| c.is_ascii_hexdigit())
+        );
 
         let all = [
             default_scope.as_str(),
@@ -760,7 +783,10 @@ mode = "cooldown"
         ];
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
-                assert_ne!(all[i], all[j], "expected distinct hashes for index {i} vs {j}");
+                assert_ne!(
+                    all[i], all[j],
+                    "expected distinct hashes for index {i} vs {j}"
+                );
             }
         }
     }
@@ -821,11 +847,9 @@ mode = "cooldown"
             &ConnectionMode::Profile("work".to_string()),
         )
         .unwrap();
-        let after_parent_dir = LedgerScope::from_connection_mode(
-            &home_alias,
-            &ConnectionMode::Profile(alias_abs_str),
-        )
-        .unwrap();
+        let after_parent_dir =
+            LedgerScope::from_connection_mode(&home_alias, &ConnectionMode::Profile(alias_abs_str))
+                .unwrap();
 
         assert_eq!(before_real, after_real);
         assert_eq!(before_real, after_alias);
@@ -846,24 +870,34 @@ mode = "cooldown"
         isolated
             .record_write(base_ms, &["generate-video".to_string()])
             .unwrap();
-        assert_eq!(isolated.read_usage(base_ms + 1_000).unwrap().writes_last_min, 1);
+        assert_eq!(
+            isolated
+                .read_usage(base_ms + 1_000)
+                .unwrap()
+                .writes_last_min,
+            1
+        );
         assert!(!home.join("state").exists());
 
         let mut ephemeral = PresetLedger::new(home, "google-flow", &mode, false);
         assert!(ephemeral.ledger_path().is_none());
         ephemeral.record_write(base_ms, &[]).unwrap();
-        assert_eq!(ephemeral.read_usage(base_ms + 500).unwrap().writes_last_min, 1);
+        assert_eq!(
+            ephemeral.read_usage(base_ms + 500).unwrap().writes_last_min,
+            1
+        );
         assert!(!home.join("state").exists());
 
         // Persisted ledger records budget writes and action rules across fresh instances.
         let mut ledger1 = PresetLedger::new(home, "google-flow", &mode, true);
         let path = ledger1.ledger_path().unwrap().to_path_buf();
         assert!(path.starts_with(home.join("state").join("presets")));
-        assert!(path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("google-flow--"));
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("google-flow--")
+        );
 
         ledger1
             .record_write(base_ms, &["generate-video".to_string()])
@@ -1073,7 +1107,12 @@ mode = "cooldown"
         assert_eq!(actual_rule_ts, expected);
 
         // Corrupt/truncated JSON fails safely with ErrorCode::DaemonError naming the path.
-        for bad_payload in ["{truncated", "", r#"{"corrupt":true}"#, r#"{"schema_version":99,"writes":[],"rules":{}}"#] {
+        for bad_payload in [
+            "{truncated",
+            "",
+            r#"{"corrupt":true}"#,
+            r#"{"schema_version":99,"writes":[],"rules":{}}"#,
+        ] {
             std::fs::write(&path, bad_payload).unwrap();
 
             let err_read = reader.read_usage(base_ms + 2_000).unwrap_err();

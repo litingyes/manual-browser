@@ -205,8 +205,7 @@ async fn dispatch(cli: Cli) -> i32 {
             {
                 Ok(PresetDispatchOutcome::Local { data, meta }) => {
                     let meta = meta.unwrap_or_else(|| local_meta(start));
-                    if !cli.json
-                        && matches!(action, crate::cli::args::PresetCommand::Guide { .. })
+                    if !cli.json && matches!(action, crate::cli::args::PresetCommand::Guide { .. })
                     {
                         if let Some(stale_msg) = data.get("stale_warning").and_then(Value::as_str) {
                             eprintln!("warning: {stale_msg}");

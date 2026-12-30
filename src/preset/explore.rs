@@ -727,7 +727,10 @@ pub fn read_explore_journal(path: &Path) -> Result<Vec<ExploreEvent>, AppError> 
         } else {
             AppError::new(
                 ErrorCode::DaemonError,
-                format!("failed to read exploration journal {}: {err}", path.display()),
+                format!(
+                    "failed to read exploration journal {}: {err}",
+                    path.display()
+                ),
             )
         }
     })?;
@@ -918,7 +921,12 @@ pub fn summarize_journal(events: &[ExploreEvent]) -> ExploreSummary {
                     }
                     _ => None,
                 };
-                let summary = format_interaction_step(command, role.as_deref(), name.as_deref(), key.as_deref());
+                let summary = format_interaction_step(
+                    command,
+                    role.as_deref(),
+                    name.as_deref(),
+                    key.as_deref(),
+                );
 
                 if is_scroll
                     && after_route.is_none()
@@ -1081,14 +1089,12 @@ pub fn summarize_journal(events: &[ExploreEvent]) -> ExploreSummary {
     let wait_signals: Vec<WaitSignalSummary> = wait_map
         .into_iter()
         .map(
-            |((host, path_pattern, wait_text), (matched_count, timeout_count))| {
-                WaitSignalSummary {
-                    wait_text,
-                    host,
-                    path_pattern,
-                    matched_count,
-                    timeout_count,
-                }
+            |((host, path_pattern, wait_text), (matched_count, timeout_count))| WaitSignalSummary {
+                wait_text,
+                host,
+                path_pattern,
+                matched_count,
+                timeout_count,
             },
         )
         .collect();
@@ -1101,12 +1107,14 @@ pub fn summarize_journal(events: &[ExploreEvent]) -> ExploreSummary {
 
     let mut routes: Vec<RouteEntry> = route_map
         .into_iter()
-        .map(|((host, path_pattern), (visits, sample_title))| RouteEntry {
-            host,
-            path_pattern,
-            visits,
-            sample_title,
-        })
+        .map(
+            |((host, path_pattern), (visits, sample_title))| RouteEntry {
+                host,
+                path_pattern,
+                visits,
+                sample_title,
+            },
+        )
         .collect();
     routes.sort_by(|a, b| {
         b.visits
@@ -1495,11 +1503,7 @@ mod tests {
             signal: "after".to_string(),
         })
         .unwrap();
-        let lines: Vec<&str> = fs::read_to_string(&jpath)
-            .unwrap()
-            .leak()
-            .lines()
-            .collect();
+        let lines: Vec<&str> = fs::read_to_string(&jpath).unwrap().leak().lines().collect();
         let last: ExploreEvent = serde_json::from_str(lines.last().unwrap()).unwrap();
         assert_eq!(last.seq(), Some(8));
     }
@@ -1638,7 +1642,10 @@ mod tests {
         assert_eq!(summary.steps[1].count, 2);
         assert_eq!(summary.steps[1].summary, "scroll (x2)");
         assert_eq!(summary.steps[1].delta_added.len(), 2);
-        assert_eq!(summary.route_landmarks[0].landmarks.len(), MAX_CAPTURE_LANDMARKS);
+        assert_eq!(
+            summary.route_landmarks[0].landmarks.len(),
+            MAX_CAPTURE_LANDMARKS
+        );
         assert_eq!(summary.wait_signals.len(), 1);
         assert_eq!(summary.wait_signals[0].matched_count, 1);
         assert_eq!(summary.wait_signals[0].timeout_count, 1);

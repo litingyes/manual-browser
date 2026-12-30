@@ -10,8 +10,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::preset::ledger::{LedgerCheckOutcome, PresetLedger};
 use crate::preset::loader::LoadedPresetHandle;
 use crate::preset::matcher::{
-    canonicalize_url_for_glob, host_matches_pattern, is_allowed_navigation_scheme,
-    url_glob_matches,
+    canonicalize_url_for_glob, host_matches_pattern, is_allowed_navigation_scheme, url_glob_matches,
 };
 use crate::preset::schema::{
     ActionCommand, ActionRuleMode, BudgetConfig, CompiledActionRule, CompiledPreset,
@@ -191,8 +190,12 @@ impl PresetSessionState {
     pub fn reload_if_changed(&mut self) -> Result<bool, AppError> {
         let changed = self.handle.reload_if_changed()?;
         let persist_windows = self.handle.compiled().budget.persist_windows;
-        self.ledger
-            .rebind_persistence(&self.home, self.handle.name(), &self.mode, persist_windows)?;
+        self.ledger.rebind_persistence(
+            &self.home,
+            self.handle.name(),
+            &self.mode,
+            persist_windows,
+        )?;
         Ok(changed)
     }
 
@@ -218,8 +221,8 @@ impl PresetSessionState {
         let compiled = self.handle.compiled();
         match classify_url_signal(compiled, target_url, true) {
             None => NavPreDecision::Allow,
-            Some(UrlSignal::DenyUrl { pattern, url }) => NavPreDecision::Blocked(
-                preset_blocked_error(
+            Some(UrlSignal::DenyUrl { pattern, url }) => {
+                NavPreDecision::Blocked(preset_blocked_error(
                     self.name(),
                     "deny_url",
                     Some(&pattern),
@@ -230,10 +233,10 @@ impl PresetSessionState {
                         url,
                         pattern
                     ),
-                ),
-            ),
-            Some(UrlSignal::DisallowedScheme { url }) => NavPreDecision::Blocked(
-                preset_blocked_error(
+                ))
+            }
+            Some(UrlSignal::DisallowedScheme { url }) => {
+                NavPreDecision::Blocked(preset_blocked_error(
                     self.name(),
                     "disallowed_scheme",
                     None,
@@ -243,10 +246,10 @@ impl PresetSessionState {
                         self.name(),
                         url
                     ),
-                ),
-            ),
-            Some(UrlSignal::DomainNotAllowed { host, url }) => NavPreDecision::Blocked(
-                preset_blocked_error(
+                ))
+            }
+            Some(UrlSignal::DomainNotAllowed { host, url }) => {
+                NavPreDecision::Blocked(preset_blocked_error(
                     self.name(),
                     "domain_not_allowed",
                     Some(&host),
@@ -256,8 +259,8 @@ impl PresetSessionState {
                         self.name(),
                         host
                     ),
-                ),
-            ),
+                ))
+            }
             Some(UrlSignal::HandoffUrl { pattern, .. }) => NavPreDecision::NavigateThenHandoff {
                 reason_pattern: pattern,
             },
@@ -391,10 +394,7 @@ impl PresetSessionState {
                 let used = self.session_rule_counts.get(&rule.id).copied().unwrap_or(0);
                 if used >= u64::from(limit) {
                     let message = non_empty_message(rule.message.as_deref()).unwrap_or_else(|| {
-                        format!(
-                            "action rule '{}' exceeded session limit ({limit})",
-                            rule.id
-                        )
+                        format!("action rule '{}' exceeded session limit ({limit})", rule.id)
                     });
                     return Ok(PolicyDecision::RateLimited(rate_limited_error(
                         self.name(),
@@ -459,7 +459,12 @@ impl PresetSessionState {
                     .ledger
                     .check_budget_and_rules(now_ms, &open_budget, &[&min_only])?
                 {
-                    record_rate_limit(scope, rule_id.or_else(|| Some(rule.id.clone())), retry_after_ms, message);
+                    record_rate_limit(
+                        scope,
+                        rule_id.or_else(|| Some(rule.id.clone())),
+                        retry_after_ms,
+                        message,
+                    );
                 }
             }
 
@@ -487,7 +492,12 @@ impl PresetSessionState {
                     .ledger
                     .check_budget_and_rules(now_ms, &open_budget, &[&hourly_only])?
                 {
-                    record_rate_limit(scope, rule_id.or_else(|| Some(rule.id.clone())), retry_after_ms, message);
+                    record_rate_limit(
+                        scope,
+                        rule_id.or_else(|| Some(rule.id.clone())),
+                        retry_after_ms,
+                        message,
+                    );
                 }
             }
         }
@@ -525,7 +535,11 @@ impl PresetSessionState {
         }
 
         let mut sleep_wait: Option<Duration> = None;
-        if compiled.budget.min_write_interval_ms.is_some_and(|ms| ms > 0) {
+        if compiled
+            .budget
+            .min_write_interval_ms
+            .is_some_and(|ms| ms > 0)
+        {
             let min_interval_only = BudgetConfig {
                 min_write_interval_ms: compiled.budget.min_write_interval_ms,
                 on_min_interval: compiled.budget.on_min_interval,
@@ -555,7 +569,9 @@ impl PresetSessionState {
                             "budget_min_interval".to_string(),
                             None,
                             remaining_ms,
-                            format!("minimum write interval not elapsed; retry in {remaining_ms}ms"),
+                            format!(
+                                "minimum write interval not elapsed; retry in {remaining_ms}ms"
+                            ),
                         );
                     }
                 }
@@ -595,7 +611,8 @@ impl PresetSessionState {
         now_ms: u64,
         matched_cooldown_rule_ids: &[String],
     ) -> Result<(), AppError> {
-        self.ledger.record_write(now_ms, matched_cooldown_rule_ids)?;
+        self.ledger
+            .record_write(now_ms, matched_cooldown_rule_ids)?;
         self.session_writes = self.session_writes.saturating_add(1);
         let mut seen = HashSet::with_capacity(matched_cooldown_rule_ids.len());
         for rule_id in matched_cooldown_rule_ids {
@@ -848,9 +865,7 @@ fn scan_page_signals(
     if let Some(signal) = strongest_url_signal {
         let (trigger_kind, matched_pattern, url) = match signal {
             UrlSignal::DenyUrl { pattern, url } => (HandoffTriggerKind::Url, Some(pattern), url),
-            UrlSignal::HandoffUrl { pattern, url } => {
-                (HandoffTriggerKind::Url, Some(pattern), url)
-            }
+            UrlSignal::HandoffUrl { pattern, url } => (HandoffTriggerKind::Url, Some(pattern), url),
             UrlSignal::DisallowedScheme { url } => (HandoffTriggerKind::Redirect, None, url),
             UrlSignal::DomainNotAllowed { host, url } => {
                 (HandoffTriggerKind::Redirect, Some(host), url)
@@ -927,7 +942,11 @@ fn rule_matches_target(
             return false;
         };
         let norm_role = role.trim().to_ascii_lowercase();
-        if !rule.match_role.iter().any(|expected| expected == &norm_role) {
+        if !rule
+            .match_role
+            .iter()
+            .any(|expected| expected == &norm_role)
+        {
             return false;
         }
     }
@@ -1113,7 +1132,11 @@ pub fn rule_matches_live_element(
 
     if !rule.match_role.is_empty() {
         let norm_role = role.trim().to_ascii_lowercase();
-        if !rule.match_role.iter().any(|expected| expected == &norm_role) {
+        if !rule
+            .match_role
+            .iter()
+            .any(|expected| expected == &norm_role)
+        {
             return (true, false);
         }
     }
@@ -1190,9 +1213,9 @@ fn build_handoff_error(
     let message = match non_empty_message(custom_message) {
         Some(msg) => msg,
         None => match (&state.rule_id, &state.matched_pattern) {
-            (Some(rule_id), _) => format!(
-                "preset '{preset_name}' requires manual handoff (action rule '{rule_id}')"
-            ),
+            (Some(rule_id), _) => {
+                format!("preset '{preset_name}' requires manual handoff (action rule '{rule_id}')")
+            }
             (None, Some(pattern)) => format!(
                 "preset '{preset_name}' requires manual handoff ({} matched {:?})",
                 state.trigger_kind.as_str(),
@@ -1206,9 +1229,7 @@ fn build_handoff_error(
         },
     };
     AppError::new(ErrorCode::HandoffRequired, message)
-        .with_hint(
-            "Complete the step manually in Chrome, then run `manual-browser preset resume`.",
-        )
+        .with_hint("Complete the step manually in Chrome, then run `manual-browser preset resume`.")
         .with_details(serde_json::json!({
             "preset": preset_name,
             "trigger_kind": state.trigger_kind,
@@ -1262,7 +1283,7 @@ mod tests {
     use super::*;
     use crate::config::ConnectionMode;
     use crate::error::ErrorCode;
-    use crate::preset::loader::{load_preset_from_dir, PresetSource};
+    use crate::preset::loader::{PresetSource, load_preset_from_dir};
     use crate::preset::schema::ActionCommand;
 
     struct TempDir(PathBuf);
@@ -1299,8 +1320,13 @@ mod tests {
         let toml_path = preset_dir.join("preset.toml");
         fs::write(&toml_path, toml).unwrap();
         let handle = load_preset_from_dir(&preset_dir, PresetSource::User).unwrap();
-        let state =
-            PresetSessionState::new(handle, PresetBinding::Explicit, &home, &mode, handoff_pending);
+        let state = PresetSessionState::new(
+            handle,
+            PresetBinding::Explicit,
+            &home,
+            &mode,
+            handoff_pending,
+        );
         (state, toml_path)
     }
 
@@ -1333,7 +1359,11 @@ handoff_urls = ["accounts.google.com/signin*", "*.recaptcha.net/*"]
         }
 
         // non-http schemes blocked
-        for bad in ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd"] {
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "file:///etc/passwd",
+        ] {
             match session.evaluate_nav_pre(bad) {
                 NavPreDecision::Blocked(err) => assert_eq!(err.code, ErrorCode::PresetBlocked),
                 other => panic!("expected Blocked for scheme {bad}, got {other:?}"),
@@ -1572,8 +1602,13 @@ mode = "cooldown"
 min_interval_secs = 2
 message = "Rule cooldown always rejects"
 "#;
-        let (mut session, _) =
-            make_session(&tmp, "google-flow", toml_sleep, ConnectionMode::Isolated, None);
+        let (mut session, _) = make_session(
+            &tmp,
+            "google-flow",
+            toml_sleep,
+            ConnectionMode::Isolated,
+            None,
+        );
         let base_ms = 1_700_000_000_000u64;
         session
             .commit_write(base_ms, &["fast-click-cooldown".to_string()])
@@ -1639,8 +1674,13 @@ domains = ["flow.google.com"]
 min_write_interval_ms = 2000
 on_min_interval = "reject"
 "#;
-        let (mut reject_session, _) =
-            make_session(&tmp, "reject-demo", toml_reject, ConnectionMode::Isolated, None);
+        let (mut reject_session, _) = make_session(
+            &tmp,
+            "reject-demo",
+            toml_reject,
+            ConnectionMode::Isolated,
+            None,
+        );
         reject_session.commit_write(base_ms, &[]).unwrap();
         match reject_session
             .evaluate_write_pre(base_ms + 1_000, 30_000, None)
@@ -1694,19 +1734,21 @@ handoff_text_regex = ["security\\s+check\\s+#\\d+"]
         let now_ms = 1_700_000_000_000u64;
 
         // Benign third-party iframe ignored when strict_domain_check = false
-        assert!(session
-            .evaluate_page_signals(
-                &[
-                    "https://flow.google.com/".to_string(),
-                    "https://cdn.example.net/widget".to_string(),
-                ],
-                &["Dashboard".to_string()],
-                Some("tab-1"),
-                "https://flow.google.com/",
-                now_ms,
-                false,
-            )
-            .is_none());
+        assert!(
+            session
+                .evaluate_page_signals(
+                    &[
+                        "https://flow.google.com/".to_string(),
+                        "https://cdn.example.net/widget".to_string(),
+                    ],
+                    &["Dashboard".to_string()],
+                    Some("tab-1"),
+                    "https://flow.google.com/",
+                    now_ms,
+                    false,
+                )
+                .is_none()
+        );
 
         // Iframe handoff_urls caught even when strict_domain_check = false
         let (iframe_state, iframe_err) = session
@@ -1723,7 +1765,10 @@ handoff_text_regex = ["security\\s+check\\s+#\\d+"]
             )
             .expect("expected iframe handoff");
         assert_eq!(iframe_state.trigger_kind, HandoffTriggerKind::Url);
-        assert_eq!(iframe_state.matched_pattern.as_deref(), Some("*.recaptcha.net/*"));
+        assert_eq!(
+            iframe_state.matched_pattern.as_deref(),
+            Some("*.recaptcha.net/*")
+        );
         assert_eq!(iframe_err.code, ErrorCode::HandoffRequired);
 
         // Clear the iframe handoff before testing an independent off-domain redirect trigger.
@@ -1745,16 +1790,18 @@ handoff_text_regex = ["security\\s+check\\s+#\\d+"]
         assert!(session.handoff_error().is_some());
 
         // Clean page does NOT auto-clear pending handoff
-        assert!(session
-            .evaluate_page_signals(
-                &["https://flow.google.com/".to_string()],
-                &["All good".to_string()],
-                Some("tab-1"),
-                "https://flow.google.com/",
-                now_ms + 1_000,
-                true,
-            )
-            .is_none());
+        assert!(
+            session
+                .evaluate_page_signals(
+                    &["https://flow.google.com/".to_string()],
+                    &["All good".to_string()],
+                    Some("tab-1"),
+                    "https://flow.google.com/",
+                    now_ms + 1_000,
+                    true,
+                )
+                .is_none()
+        );
         assert!(session.handoff_error().is_some());
 
         // evaluate_write_pre returns Handoff while pending
@@ -1783,10 +1830,7 @@ handoff_text_regex = ["security\\s+check\\s+#\\d+"]
             ),
             (vec!["javascript:void(0)"], vec![]),
             (
-                vec![
-                    "https://flow.google.com/",
-                    "https://unlisted.example.org/",
-                ],
+                vec!["https://flow.google.com/", "https://unlisted.example.org/"],
                 vec![],
             ),
             (
@@ -1823,10 +1867,12 @@ handoff_text_regex = ["security\\s+check\\s+#\\d+"]
             .expect("expected cleared handoff state");
         assert_eq!(cleared.trigger_kind, HandoffTriggerKind::Redirect);
         assert!(session.handoff_error().is_none());
-        assert!(session
-            .try_resume(&["https://flow.google.com/".to_string()], &[])
-            .unwrap()
-            .is_none());
+        assert!(
+            session
+                .try_resume(&["https://flow.google.com/".to_string()], &[])
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1953,17 +1999,18 @@ min_interval_secs = 30
 "#
             )
         };
-        let bump_and_reload = |session: &mut PresetSessionState, path: &Path, toml: &str, secs: u64| {
-            fs::write(path, toml).unwrap();
-            let ts = SystemTime::now() + Duration::from_secs(secs);
-            fs::OpenOptions::new()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(ts)
-                .unwrap();
-            assert!(session.reload_if_changed().unwrap());
-        };
+        let bump_and_reload =
+            |session: &mut PresetSessionState, path: &Path, toml: &str, secs: u64| {
+                fs::write(path, toml).unwrap();
+                let ts = SystemTime::now() + Duration::from_secs(secs);
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(ts)
+                    .unwrap();
+                assert!(session.reload_if_changed().unwrap());
+            };
 
         // Isolated mode: toggling persist_windows must keep all in-memory timestamps and write no files.
         let iso_tmp = TempDir::new("persist-toggle-iso");
@@ -1978,13 +2025,19 @@ min_interval_secs = 30
             .commit_write(base_ms, &["gen".to_string()])
             .unwrap();
         bump_and_reload(&mut iso_session, &iso_toml, &toml_with_persist(false), 5);
-        assert_eq!(iso_session.status_json(base_ms + 1_000)["usage"]["writes_last_min"], 1);
+        assert_eq!(
+            iso_session.status_json(base_ms + 1_000)["usage"]["writes_last_min"],
+            1
+        );
         assert_eq!(
             iso_session.status_json(base_ms + 1_000)["usage"]["rule_last_hour"]["gen"],
             1
         );
         bump_and_reload(&mut iso_session, &iso_toml, &toml_with_persist(true), 10);
-        assert_eq!(iso_session.status_json(base_ms + 1_000)["usage"]["writes_last_min"], 1);
+        assert_eq!(
+            iso_session.status_json(base_ms + 1_000)["usage"]["writes_last_min"],
+            1
+        );
         assert!(!iso_tmp.path().join("home").join("state").exists());
 
         // Persisted mode: true -> false -> true preserves every timestamp without double-counting.
@@ -2173,7 +2226,9 @@ min_interval_secs = 60
                 assert!(details["rule_id"].is_null());
                 assert_eq!(details["retry_after_ms"], 3_450_000);
             }
-            other => panic!("expected budget_per_hour to beat shorter rule cooldown, got {other:?}"),
+            other => {
+                panic!("expected budget_per_hour to beat shorter rule cooldown, got {other:?}")
+            }
         }
     }
 

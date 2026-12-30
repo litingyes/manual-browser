@@ -154,7 +154,10 @@ pub fn verify_preset_dir(
     let dir_meta = match fs::symlink_metadata(dir) {
         Ok(m) => m,
         Err(err) => {
-            errors.push(format!("cannot stat preset directory {}: {err}", dir.display()));
+            errors.push(format!(
+                "cannot stat preset directory {}: {err}",
+                dir.display()
+            ));
             return VerifyReport {
                 name: expected_name.to_string(),
                 dir: dir.display().to_string(),
@@ -192,10 +195,7 @@ pub fn verify_preset_dir(
     }
 
     if !dir_meta.is_dir() {
-        errors.push(format!(
-            "preset path {} is not a directory",
-            dir.display()
-        ));
+        errors.push(format!("preset path {} is not a directory", dir.display()));
         return VerifyReport {
             name: expected_name.to_string(),
             dir: dir.display().to_string(),
@@ -226,7 +226,9 @@ pub fn verify_preset_dir(
                 };
 
                 if emeta.file_type().is_symlink() {
-                    errors.push(format!("symlinks are forbidden in preset package: {file_name}"));
+                    errors.push(format!(
+                        "symlinks are forbidden in preset package: {file_name}"
+                    ));
                     continue;
                 }
                 if emeta.is_dir() {
@@ -298,7 +300,9 @@ pub fn verify_preset_dir(
     // `guide.md` verification
     if !has_guide {
         if strict {
-            errors.push(format!("missing required {GUIDE_FILE_NAME} in --strict mode"));
+            errors.push(format!(
+                "missing required {GUIDE_FILE_NAME} in --strict mode"
+            ));
         }
     } else {
         match read_utf8_file(&dir.join(GUIDE_FILE_NAME)) {
@@ -355,7 +359,9 @@ pub fn verify_preset_dir(
     // `meta.toml` verification
     if !present_files.contains(META_FILE_NAME) {
         if strict {
-            errors.push(format!("missing required {META_FILE_NAME} in --strict mode"));
+            errors.push(format!(
+                "missing required {META_FILE_NAME} in --strict mode"
+            ));
         }
     } else {
         match read_utf8_file(&dir.join(META_FILE_NAME)) {
@@ -406,9 +412,9 @@ pub fn verify_preset_dir(
 }
 
 fn read_utf8_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
-    String::from_utf8(bytes)
-        .map_err(|_| format!("{} is not valid UTF-8 text", path.display()))
+    let bytes =
+        fs::read(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    String::from_utf8(bytes).map_err(|_| format!("{} is not valid UTF-8 text", path.display()))
 }
 
 /// Evaluates compiled preset domains, URL/text signals, and `[[action_rules]]` against a live page snapshot.
@@ -456,7 +462,8 @@ pub fn evaluate_live_audit(
 
         if url_matches {
             for elem in elements {
-                let (_, matched) = rule_matches_live_element(rule, main_url, &elem.role, &elem.name);
+                let (_, matched) =
+                    rule_matches_live_element(rule, main_url, &elem.role, &elem.name);
                 if matched {
                     match_count += 1;
                     if samples.len() < MAX_RULE_SAMPLES {
@@ -516,7 +523,11 @@ pub fn evaluate_live_audit(
         action_rules.push(LiveRuleAudit {
             id: rule.id.clone(),
             mode: rule.mode.as_str().to_string(),
-            commands: rule.commands.iter().map(|c| c.as_str().to_string()).collect(),
+            commands: rule
+                .commands
+                .iter()
+                .map(|c| c.as_str().to_string())
+                .collect(),
             match_key: rule.match_key.clone(),
             url_matches,
             match_count,
@@ -549,8 +560,10 @@ mod tests {
 
     impl TempDir {
         fn new(label: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("mb-preset-verify-{label}-{}", Uuid::new_v4().simple()));
+            let dir = std::env::temp_dir().join(format!(
+                "mb-preset-verify-{label}-{}",
+                Uuid::new_v4().simple()
+            ));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -767,13 +780,7 @@ mode = "handoff"
         assert!(report.domain_match);
         assert!(report.allow_domains_ok);
 
-        let by_id = |id: &str| {
-            report
-                .action_rules
-                .iter()
-                .find(|r| r.id == id)
-                .unwrap()
-        };
+        let by_id = |id: &str| report.action_rules.iter().find(|r| r.id == id).unwrap();
         assert_eq!(by_id("ok-export").status, "rule_matched_ok");
         assert_eq!(by_id("ok-export").match_count, 1);
         assert_eq!(by_id("broad-btn").status, "rule_overbroad");

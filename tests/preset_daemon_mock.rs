@@ -238,8 +238,10 @@ impl MockCdpServer {
 fn assert_no_forbidden_cdp_calls(mock: &MockCdpServer) {
     let recorded = mock.recorded_methods();
     assert!(
-        !recorded.iter().any(|(_, m, _)| m.starts_with("Runtime.")
-            || m == "Page.addScriptToEvaluateOnNewDocument"),
+        !recorded
+            .iter()
+            .any(|(_, m, _)| m.starts_with("Runtime.")
+                || m == "Page.addScriptToEvaluateOnNewDocument"),
         "forbidden CDP method recorded: {recorded:?}"
     );
 }
@@ -352,7 +354,8 @@ fn handle_cdp_call(
         | "Input.insertText"
         | "Browser.close" => json!({}),
         "Page.getFrameTree" => {
-            let (url, child_frames) = if let Some(t) = st.target_for_session(session_id.as_deref()) {
+            let (url, child_frames) = if let Some(t) = st.target_for_session(session_id.as_deref())
+            {
                 let children = if t.captcha_oopif {
                     vec![json!({
                         "frame": {
@@ -520,7 +523,8 @@ fn handle_cdp_call(
                 let has_captcha = st
                     .target_for_session(session_id.as_deref())
                     .is_some_and(|t| t.captcha_oopif);
-                let mut root_children = vec!["h1", "in1", "btn_preview", "btn_generate", "btn_submit"];
+                let mut root_children =
+                    vec!["h1", "in1", "btn_preview", "btn_generate", "btn_submit"];
                 if has_captcha {
                     root_children.push("if_captcha");
                 }
@@ -988,9 +992,14 @@ domains = ["other.example.com"]
     // --explore overrides preset.default_pace (brisk) -> careful.
     let mut explore_req = IpcRequest::new(DaemonCommand::Status);
     explore_req.explore = true;
-    let explore_resp = send_once(&env.home_dir, &session, &explore_req, Duration::from_secs(5))
-        .await
-        .unwrap();
+    let explore_resp = send_once(
+        &env.home_dir,
+        &session,
+        &explore_req,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
     assert!(explore_resp.ok);
     assert_eq!(explore_resp.meta.exploring, Some(true));
     assert_eq!(
@@ -1108,7 +1117,11 @@ deny_urls = ["scoped.example.com/admin/delete*"]
     .unwrap();
     assert!(tabs_resp.ok);
     let owned_tabs = tabs_resp.data.unwrap()["tabs"].as_array().unwrap().clone();
-    assert_eq!(owned_tabs.len(), 1, "blocked tab new must leave no orphan tab");
+    assert_eq!(
+        owned_tabs.len(),
+        1,
+        "blocked tab new must leave no orphan tab"
+    );
 
     let meta = read_meta(&env.home_dir, &session).unwrap();
     assert_eq!(meta.owned_targets.len(), 1);
@@ -1229,7 +1242,10 @@ handoff_text_patterns = ["verify you are human"]
     .await
     .unwrap();
     assert!(tab2.ok, "tab new failed: {:?}", tab2.error);
-    let tab2_id = tab2.data.unwrap()["target_id"].as_str().unwrap().to_string();
+    let tab2_id = tab2.data.unwrap()["target_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let back_to_tab1 = send_once(
         &env.home_dir,
@@ -1256,7 +1272,10 @@ handoff_text_patterns = ["verify you are human"]
     .await
     .unwrap();
     assert!(snap_before.ok);
-    let submit_ref = extract_ref(snap_before.data.unwrap()["text"].as_str().unwrap(), "Submit");
+    let submit_ref = extract_ref(
+        snap_before.data.unwrap()["text"].as_str().unwrap(),
+        "Submit",
+    );
 
     // Inject active OOPIF CAPTCHA iframe on owned-1 and wait until the daemon initializes it.
     let captcha_sid = captcha_session_id_for_target("owned-1");
@@ -1291,7 +1310,11 @@ handoff_text_patterns = ["verify you are human"]
         )
         .await
         .unwrap();
-        assert!(status_poll.ok, "status poll during attach failed: {:?}", status_poll.error);
+        assert!(
+            status_poll.ok,
+            "status poll during attach failed: {:?}",
+            status_poll.error
+        );
         let initialized = mock.recorded_methods()[attach_mark..]
             .iter()
             .any(|(sid, method, _)| {
@@ -1354,7 +1377,10 @@ handoff_text_patterns = ["verify you are human"]
     .await
     .unwrap();
     assert!(!blocked_close.ok);
-    assert_eq!(blocked_close.error.unwrap().code, ErrorCode::HandoffRequired);
+    assert_eq!(
+        blocked_close.error.unwrap().code,
+        ErrorCode::HandoffRequired
+    );
 
     let blocked_click = send_once(
         &env.home_dir,
@@ -1367,7 +1393,10 @@ handoff_text_patterns = ["verify you are human"]
     .await
     .unwrap();
     assert!(!blocked_click.ok);
-    assert_eq!(blocked_click.error.unwrap().code, ErrorCode::HandoffRequired);
+    assert_eq!(
+        blocked_click.error.unwrap().code,
+        ErrorCode::HandoffRequired
+    );
 
     // 3. Blocked command with req.explore=true and req.pace=Some(Brisk) MUST NOT mutate state or create journal.
     let mut mutating_req = IpcRequest::new(DaemonCommand::Open {
@@ -1375,9 +1404,14 @@ handoff_text_patterns = ["verify you are human"]
     });
     mutating_req.explore = true;
     mutating_req.pace = Some(PacePreset::Brisk);
-    let mutating_resp = send_once(&env.home_dir, &session, &mutating_req, Duration::from_secs(5))
-        .await
-        .unwrap();
+    let mutating_resp = send_once(
+        &env.home_dir,
+        &session,
+        &mutating_req,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
     assert!(!mutating_resp.ok);
     assert_eq!(
         mutating_resp.error.unwrap().code,
@@ -1402,9 +1436,14 @@ handoff_text_patterns = ["verify you are human"]
     });
     snap_during_req.explore = true;
     snap_during_req.pace = Some(PacePreset::Brisk);
-    let snap_during = send_once(&env.home_dir, &session, &snap_during_req, Duration::from_secs(5))
-        .await
-        .unwrap();
+    let snap_during = send_once(
+        &env.home_dir,
+        &session,
+        &snap_during_req,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
     assert!(snap_during.ok, "snapshot must stay allowed during handoff");
     assert_eq!(snap_during.meta.handoff_required, Some(true));
     assert_eq!(snap_during.meta.exploring, None);
@@ -1500,7 +1539,11 @@ handoff_text_patterns = ["verify you are human"]
         )
         .await
         .unwrap();
-        assert!(snap_poll.ok, "snapshot poll during detach failed: {:?}", snap_poll.error);
+        assert!(
+            snap_poll.ok,
+            "snapshot poll during detach failed: {:?}",
+            snap_poll.error
+        );
         let queried_captcha = mock.recorded_methods()[snap_mark..]
             .iter()
             .any(|(sid, _, _)| sid.as_deref() == Some(captcha_sid.as_str()));
@@ -1522,7 +1565,11 @@ handoff_text_patterns = ["verify you are human"]
     )
     .await
     .unwrap();
-    assert!(ok_resume.ok, "verified resume failed: {:?}", ok_resume.error);
+    assert!(
+        ok_resume.ok,
+        "verified resume failed: {:?}",
+        ok_resume.error
+    );
     assert_eq!(ok_resume.data.unwrap()["resumed"], json!(true));
     assert_eq!(ok_resume.meta.handoff_required, None);
 
@@ -1551,15 +1598,24 @@ handoff_text_patterns = ["verify you are human"]
     )
     .await
     .unwrap();
-    assert!(click_after.ok, "click after resume failed: {:?}", click_after.error);
+    assert!(
+        click_after.ok,
+        "click after resume failed: {:?}",
+        click_after.error
+    );
 
     // 8. Verify explicit_pace persists across Shutdown { retain_target: true } + restart,
     //    overriding preset default_pace ("careful") even when restart opts leave explicit_pace=None.
     let mut set_pace_req = IpcRequest::new(DaemonCommand::Status);
     set_pace_req.pace = Some(PacePreset::Brisk);
-    let set_pace_resp = send_once(&env.home_dir, &session, &set_pace_req, Duration::from_secs(5))
-        .await
-        .unwrap();
+    let set_pace_resp = send_once(
+        &env.home_dir,
+        &session,
+        &set_pace_req,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
     assert!(set_pace_resp.ok);
     assert_eq!(set_pace_resp.meta.pace, PacePreset::Brisk);
     assert_eq!(
@@ -1768,7 +1824,11 @@ message = "Generate Enter press on cooldown"
     )
     .await
     .unwrap();
-    assert!(ok_click.ok, "un-occluded generate click failed: {:?}", ok_click.error);
+    assert!(
+        ok_click.ok,
+        "un-occluded generate click failed: {:?}",
+        ok_click.error
+    );
 
     // 4. Second session on the same ConnectionMode hits PresetRateLimited (1A cross-session ledger).
     let session2 = SessionId::parse("media-two").unwrap();
@@ -1834,7 +1894,11 @@ message = "Generate Enter press on cooldown"
     )
     .await
     .unwrap();
-    assert!(first_press.ok, "first press Enter failed: {:?}", first_press.error);
+    assert!(
+        first_press.ok,
+        "first press Enter failed: {:?}",
+        first_press.error
+    );
 
     let second_press = send_once(
         &env.home_dir,
@@ -1885,8 +1949,9 @@ async fn test_explore_journal_to_draft_privacy_roundtrip() {
     let secret_frag = "frag_secret";
     let uuid_seg = "550e8400-e29b-41d4-a716-446655440000";
     let num_seg = "987654";
-    let raw_url =
-        format!("https://shop.example.com/items/{uuid_seg}/{num_seg}?token={secret_query}#{secret_frag}");
+    let raw_url = format!(
+        "https://shop.example.com/items/{uuid_seg}/{num_seg}?token={secret_query}#{secret_frag}"
+    );
 
     let open_resp = send_once(
         &env.home_dir,
@@ -1913,7 +1978,10 @@ async fn test_explore_journal_to_draft_privacy_roundtrip() {
     .await
     .unwrap();
     assert!(snap_resp.ok);
-    let snap_text = snap_resp.data.unwrap()["text"].as_str().unwrap().to_string();
+    let snap_text = snap_resp.data.unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let pw_ref = extract_ref(&snap_text, "Password");
     let submit_ref = extract_ref(&snap_text, "Submit");
 
@@ -1938,7 +2006,11 @@ async fn test_explore_journal_to_draft_privacy_roundtrip() {
     )
     .await
     .unwrap();
-    assert!(click_resp.ok, "explore click failed: {:?}", click_resp.error);
+    assert!(
+        click_resp.ok,
+        "explore click failed: {:?}",
+        click_resp.error
+    );
 
     let close_resp = send_once(
         &env.home_dir,
@@ -2054,7 +2126,10 @@ message = "Confirm generate manually"
     .await
     .unwrap();
     assert!(snap_resp.ok);
-    let snap_text = snap_resp.data.unwrap()["text"].as_str().unwrap().to_string();
+    let snap_text = snap_resp.data.unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let generate_ref = extract_ref(&snap_text, "Generate");
     let submit_ref = extract_ref(&snap_text, "Submit");
 
@@ -2240,9 +2315,7 @@ message = "Confirm generate manually"
     let click_err = send_once(
         &env.home_dir,
         &session,
-        &IpcRequest::new(DaemonCommand::Click {
-            ref_id: submit_ref,
-        }),
+        &IpcRequest::new(DaemonCommand::Click { ref_id: submit_ref }),
         Duration::from_secs(5),
     )
     .await
@@ -2315,7 +2388,10 @@ async fn test_explore_capture_auto_enables_preserves_refs_and_tracks_delta() {
     .await
     .unwrap();
     assert!(snap_resp.ok);
-    let snap_text = snap_resp.data.unwrap()["text"].as_str().unwrap().to_string();
+    let snap_text = snap_resp.data.unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let preview_ref = extract_ref(&snap_text, "Preview");
 
     let cap1 = send_once(
@@ -2373,7 +2449,11 @@ async fn test_explore_capture_auto_enables_preserves_refs_and_tracks_delta() {
     )
     .await
     .unwrap();
-    assert!(click_resp.ok, "ref click after capture failed: {:?}", click_resp.error);
+    assert!(
+        click_resp.ok,
+        "ref click after capture failed: {:?}",
+        click_resp.error
+    );
 
     let close_resp = send_once(
         &env.home_dir,
@@ -2507,7 +2587,10 @@ mode = "handoff"
     )
     .await
     .unwrap();
-    let gen_ref = extract_ref(snap_resp.data.unwrap()["text"].as_str().unwrap(), "Generate");
+    let gen_ref = extract_ref(
+        snap_resp.data.unwrap()["text"].as_str().unwrap(),
+        "Generate",
+    );
     let handoff = send_once(
         &env.home_dir,
         &session,
@@ -2533,12 +2616,23 @@ mode = "handoff"
     )
     .await
     .unwrap();
-    assert!(cap_handoff.ok, "capture during handoff failed: {:?}", cap_handoff.error);
+    assert!(
+        cap_handoff.ok,
+        "capture during handoff failed: {:?}",
+        cap_handoff.error
+    );
     assert_eq!(cap_handoff.data.unwrap()["exploring"], false);
 
     let meta_after = read_meta(&env.home_dir, &session).unwrap();
-    assert!(!meta_after.exploring, "handoff capture must not flip exploring");
-    assert_eq!(meta_after.pace, PacePreset::Brisk, "handoff capture must not change pace");
+    assert!(
+        !meta_after.exploring,
+        "handoff capture must not flip exploring"
+    );
+    assert_eq!(
+        meta_after.pace,
+        PacePreset::Brisk,
+        "handoff capture must not change pace"
+    );
 
     let events = manual_browser::preset::read_explore_journal(&explore_journal_path(
         &env.home_dir,
@@ -2659,7 +2753,11 @@ mode = "deny"
     )
     .await
     .unwrap();
-    assert!(verify_resp.ok, "verify live failed: {:?}", verify_resp.error);
+    assert!(
+        verify_resp.ok,
+        "verify live failed: {:?}",
+        verify_resp.error
+    );
     let data = verify_resp.data.unwrap();
     assert_eq!(data["preset"], "audit-app");
     assert_eq!(data["domain_match"], true);
@@ -2671,7 +2769,10 @@ mode = "deny"
     let called_box_model = mock.state.lock().unwrap().methods[method_count_before..]
         .iter()
         .any(|(_, m, _)| m == "DOM.getBoxModel");
-    assert!(!called_box_model, "verify live must not invoke DOM.getBoxModel");
+    assert!(
+        !called_box_model,
+        "verify live must not invoke DOM.getBoxModel"
+    );
 
     let ps = send_once(
         &env.home_dir,

@@ -85,9 +85,7 @@ pub(crate) fn guarded_command_kind(cmd: &DaemonCommand) -> GuardedCommandKind {
         | DaemonCommand::PresetVerifyLive { .. }
         | DaemonCommand::ExploreStatus
         | DaemonCommand::ExploreCapture { .. } => GuardedCommandKind::Inspection,
-        DaemonCommand::Close { .. } | DaemonCommand::Shutdown { .. } => {
-            GuardedCommandKind::Cleanup
-        }
+        DaemonCommand::Close { .. } | DaemonCommand::Shutdown { .. } => GuardedCommandKind::Cleanup,
         DaemonCommand::PresetResume => GuardedCommandKind::Resume,
         DaemonCommand::TabUse { .. }
         | DaemonCommand::TabClose { .. }
@@ -278,20 +276,18 @@ impl SessionRuntime {
                     None
                 };
 
-                let initial_pace = if explicit_pace.is_none()
-                    && !exploring
-                    && preset_state.is_none()
-                {
-                    meta.pace
-                } else {
-                    resolve_effective_pace(
-                        explicit_pace,
-                        exploring,
-                        preset_state
-                            .as_ref()
-                            .and_then(|s| s.handle().compiled().default_pace),
-                    )
-                };
+                let initial_pace =
+                    if explicit_pace.is_none() && !exploring && preset_state.is_none() {
+                        meta.pace
+                    } else {
+                        resolve_effective_pace(
+                            explicit_pace,
+                            exploring,
+                            preset_state
+                                .as_ref()
+                                .and_then(|s| s.handle().compiled().default_pace),
+                        )
+                    };
 
                 let retained_last_url =
                     pick_retained_target_url(&live_targets, &tid, meta.last_url.as_deref())
@@ -1068,10 +1064,7 @@ impl SessionRuntime {
         }
     }
 
-    async fn check_budget_no_sleep(
-        &mut self,
-        req_timeout_ms: u64,
-    ) -> Result<(), AppError> {
+    async fn check_budget_no_sleep(&mut self, req_timeout_ms: u64) -> Result<(), AppError> {
         let Some(ref state) = self.preset_state else {
             return Ok(());
         };
@@ -1135,7 +1128,10 @@ impl SessionRuntime {
         }
     }
 
-    fn commit_budget(&mut self, matched_cooldown_rule_ids: Option<&[String]>) -> Result<(), AppError> {
+    fn commit_budget(
+        &mut self,
+        matched_cooldown_rule_ids: Option<&[String]>,
+    ) -> Result<(), AppError> {
         let Some(rule_ids) = matched_cooldown_rule_ids else {
             return Ok(());
         };
@@ -1183,7 +1179,10 @@ impl SessionRuntime {
         hit
     }
 
-    async fn check_post_nav_handoff(&mut self, main_url: &str) -> Result<Option<AppError>, AppError> {
+    async fn check_post_nav_handoff(
+        &mut self,
+        main_url: &str,
+    ) -> Result<Option<AppError>, AppError> {
         if self.preset_state.is_none() {
             return Ok(None);
         }
@@ -1200,7 +1199,8 @@ impl SessionRuntime {
         let needs_ax_texts = match self.preset_state.as_ref() {
             Some(state) => {
                 let compiled = state.handle().compiled();
-                !compiled.handoff_text_patterns.is_empty() || !compiled.handoff_text_regex.is_empty()
+                !compiled.handoff_text_patterns.is_empty()
+                    || !compiled.handoff_text_regex.is_empty()
             }
             None => return Ok(()),
         };
@@ -1719,12 +1719,7 @@ impl SessionRuntime {
         }
 
         let (words, nav_landmarks) = self.count_page_readable_words_and_landmarks().await;
-        self.record_explore_nav(
-            "open",
-            &current_url,
-            &current_title,
-            Some(&nav_landmarks),
-        );
+        self.record_explore_nav("open", &current_url, &current_title, Some(&nav_landmarks));
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
         self.human.reading_dwell(&driver, words, 1.0).await?;
 
@@ -1852,12 +1847,7 @@ impl SessionRuntime {
         }
 
         let (words, nav_landmarks) = self.count_page_readable_words_and_landmarks().await;
-        self.record_explore_nav(
-            cmd_name,
-            &current_url,
-            &current_title,
-            Some(&nav_landmarks),
-        );
+        self.record_explore_nav(cmd_name, &current_url, &current_title, Some(&nav_landmarks));
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
         self.human.reading_dwell(&driver, words, 0.5).await?;
 
@@ -1905,12 +1895,7 @@ impl SessionRuntime {
         }
 
         let (words, nav_landmarks) = self.count_page_readable_words_and_landmarks().await;
-        self.record_explore_nav(
-            "reload",
-            &current_url,
-            &current_title,
-            Some(&nav_landmarks),
-        );
+        self.record_explore_nav("reload", &current_url, &current_title, Some(&nav_landmarks));
         let driver = CdpInputDriver::new(self.cdp.clone(), main_sid);
         self.human.reading_dwell(&driver, words, 0.5).await?;
 
@@ -1953,7 +1938,8 @@ impl SessionRuntime {
         }
         if self.preset_state.is_some() {
             // Reuse observed URLs + AX texts collected during snapshot capture (zero extra CDP calls).
-            let _ = self.evaluate_signals_split(&res.url, &res.observed_urls, &res.observed_ax_texts);
+            let _ =
+                self.evaluate_signals_split(&res.url, &res.observed_urls, &res.observed_ax_texts);
         }
         self.record_explore_snapshot(&res.url, &res.title, res.ref_count);
 
@@ -2848,7 +2834,8 @@ impl SessionRuntime {
                 name: focused_role_name.as_ref().map(|(_, n)| n.as_str()),
                 key: Some(key),
             };
-            self.enforce_write_pre(req_timeout_ms, Some(&target)).await?
+            self.enforce_write_pre(req_timeout_ms, Some(&target))
+                .await?
         } else {
             None
         };
@@ -3336,8 +3323,8 @@ impl SessionRuntime {
         }
 
         let live = self.live_owned_targets().await?;
-        let active_tid = (!self.frame_tree.is_target_gone())
-            .then(|| self.frame_tree.target_id().to_string());
+        let active_tid =
+            (!self.frame_tree.is_target_gone()).then(|| self.frame_tree.target_id().to_string());
 
         let mut tabs_to_check: Vec<(String, TabResumeSignals)> = Vec::with_capacity(live.len());
         for target in &live {
@@ -3482,7 +3469,9 @@ impl SessionRuntime {
                 ErrorCode::InvalidArgs,
                 format!("cannot capture exploration snapshot on non-HTTP(S) URL {main_url:?}"),
             )
-            .with_hint("Navigate to an http:// or https:// page before running `preset explore capture`."));
+            .with_hint(
+                "Navigate to an http:// or https:// page before running `preset explore capture`.",
+            ));
         };
 
         let (delta_added, delta_removed) =
@@ -3554,9 +3543,11 @@ impl SessionRuntime {
             Some(self.frame_tree.target_id())
         };
         let now_ms = now_unix_ms();
-        let explore_path = self
-            .exploring
-            .then(|| explore_journal_path(&self.home, &self.session).display().to_string());
+        let explore_path = self.exploring.then(|| {
+            explore_journal_path(&self.home, &self.session)
+                .display()
+                .to_string()
+        });
         json!({
             "session": self.session.as_str(),
             "pid": std::process::id(),
@@ -3695,14 +3686,7 @@ fn evaluate_signals_split_on_state(
         })
         .flatten();
     main_hit.or_else(|| {
-        state.evaluate_page_signals(
-            all_urls,
-            ax_texts,
-            target_id,
-            trimmed_main,
-            now_ms,
-            false,
-        )
+        state.evaluate_page_signals(all_urls, ax_texts, target_id, trimmed_main, now_ms, false)
     })
 }
 
@@ -3726,7 +3710,9 @@ fn session_preset_mismatch_error(session: &SessionId, bound: &str, requested: &s
             session.as_str()
         ),
     )
-    .with_hint("Use a different --session name or run `manual-browser close` before changing --preset.")
+    .with_hint(
+        "Use a different --session name or run `manual-browser close` before changing --preset.",
+    )
 }
 
 fn collect_frame_tree_urls(frame_tree_val: &Value, out: &mut Vec<String>) {

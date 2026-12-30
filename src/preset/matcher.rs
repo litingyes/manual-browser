@@ -28,7 +28,9 @@ pub fn normalize_host_pattern(raw: &str) -> Result<String, AppError> {
             ErrorCode::PresetInvalid,
             format!("invalid host pattern {raw:?}: must not include URL scheme"),
         )
-        .with_hint("Use a bare hostname or leading wildcard like \"flow.google.com\" or \"*.google.com\"."));
+        .with_hint(
+            "Use a bare hostname or leading wildcard like \"flow.google.com\" or \"*.google.com\".",
+        ));
     }
     if trimmed
         .chars()
@@ -36,7 +38,9 @@ pub fn normalize_host_pattern(raw: &str) -> Result<String, AppError> {
     {
         return Err(AppError::new(
             ErrorCode::PresetInvalid,
-            format!("invalid host pattern {raw:?}: must not contain port, path, query, or whitespace"),
+            format!(
+                "invalid host pattern {raw:?}: must not contain port, path, query, or whitespace"
+            ),
         ));
     }
 
@@ -50,7 +54,9 @@ pub fn normalize_host_pattern(raw: &str) -> Result<String, AppError> {
     if domain_part.is_empty() || domain_part.contains('*') {
         return Err(AppError::new(
             ErrorCode::PresetInvalid,
-            format!("invalid host pattern {raw:?}: wildcards are only allowed as a leading '*.' subdomain prefix"),
+            format!(
+                "invalid host pattern {raw:?}: wildcards are only allowed as a leading '*.' subdomain prefix"
+            ),
         ));
     }
 
@@ -109,7 +115,10 @@ pub fn canonicalize_url_for_glob(raw_url: &str) -> Result<String, AppError> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(AppError::new(
             ErrorCode::PresetBlocked,
-            format!("unsupported URL scheme {:?} for preset matching", url.scheme()),
+            format!(
+                "unsupported URL scheme {:?} for preset matching",
+                url.scheme()
+            ),
         ));
     }
 
@@ -154,7 +163,9 @@ pub fn normalize_url_glob(raw: &str) -> Result<String, AppError> {
             ErrorCode::PresetInvalid,
             format!("invalid URL glob {raw:?}: omit URL scheme"),
         )
-        .with_hint("Omit \"http://\" or \"https://\" (e.g. \"flow.google.com/*\" or \"*/signin*\")."));
+        .with_hint(
+            "Omit \"http://\" or \"https://\" (e.g. \"flow.google.com/*\" or \"*/signin*\").",
+        ));
     }
 
     Ok(lowercase_host_prefix(trimmed))
@@ -235,11 +246,7 @@ pub fn extract_host_from_glob(glob: &str) -> Option<String> {
         return None;
     }
 
-    let authority = trimmed
-        .split(['/', '?'])
-        .next()
-        .unwrap_or("")
-        .trim();
+    let authority = trimmed.split(['/', '?']).next().unwrap_or("").trim();
     if authority.is_empty() || authority.contains('*') {
         return None;
     }

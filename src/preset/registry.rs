@@ -264,7 +264,10 @@ impl Origin {
     }
 
     fn is_loopback(&self) -> bool {
-        matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1")
+        matches!(
+            self.host.as_str(),
+            "localhost" | "127.0.0.1" | "[::1]" | "::1"
+        )
     }
 }
 
@@ -321,9 +324,8 @@ impl RegistryClient {
         github_token: Option<String>,
     ) -> Result<Self, AppError> {
         let clamped_timeout = timeout_ms.clamp(1_000, MAX_REGISTRY_TIMEOUT_MS);
-        let reg_origin = Origin::from_url(&registry_url).ok_or_else(|| {
-            AppError::new(ErrorCode::InvalidArgs, "invalid registry URL origin")
-        })?;
+        let reg_origin = Origin::from_url(&registry_url)
+            .ok_or_else(|| AppError::new(ErrorCode::InvalidArgs, "invalid registry URL origin"))?;
         let api_origin = Origin::from_url(&github_api_base).ok_or_else(|| {
             AppError::new(ErrorCode::InvalidArgs, "invalid GitHub API URL origin")
         })?;
@@ -415,10 +417,7 @@ impl RegistryClient {
 
     /// Returns the normalized registry base URL string (without trailing slash).
     pub fn registry_base_str(&self) -> String {
-        self.registry_url
-            .as_str()
-            .trim_end_matches('/')
-            .to_string()
+        self.registry_url.as_str().trim_end_matches('/').to_string()
     }
 
     /// Returns the effective request timeout in milliseconds.
@@ -470,7 +469,10 @@ pub fn validate_registry_url(raw: &str) -> Result<Url, AppError> {
         ));
     };
     let lower_host = host.to_ascii_lowercase();
-    let is_loopback = matches!(lower_host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1");
+    let is_loopback = matches!(
+        lower_host.as_str(),
+        "localhost" | "127.0.0.1" | "[::1]" | "::1"
+    );
     match parsed.scheme() {
         "https" => Ok(parsed),
         "http" if is_loopback => Ok(parsed),
@@ -553,7 +555,11 @@ fn validate_github_subdir(raw: &str) -> Result<String, AppError> {
         ));
     }
     for seg in raw.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
             return Err(AppError::new(
                 ErrorCode::InvalidArgs,
                 format!("invalid segment {seg:?} in GitHub subdir {raw:?}"),
@@ -581,14 +587,8 @@ pub fn parse_install_spec(raw: &str) -> Result<InstallSpec, AppError> {
             None => (rest, None),
         };
         let mut parts = path_part.splitn(3, '/');
-        let owner = validate_github_ident(
-            parts.next().unwrap_or(""),
-            "owner",
-        )?;
-        let repo = validate_github_ident(
-            parts.next().unwrap_or(""),
-            "repository",
-        )?;
+        let owner = validate_github_ident(parts.next().unwrap_or(""), "owner")?;
+        let repo = validate_github_ident(parts.next().unwrap_or(""), "repository")?;
         let subdir = match parts.next() {
             Some(s) if !s.is_empty() => Some(validate_github_subdir(s)?),
             Some(_) => {
@@ -701,9 +701,7 @@ async fn read_response_bounded(
         if buf.len().saturating_add(chunk.len()) > limit {
             return Err(AppError::new(
                 ErrorCode::RegistryError,
-                format!(
-                    "{file_label} exceeds allowed size limit ({limit} decoded bytes)"
-                ),
+                format!("{file_label} exceeds allowed size limit ({limit} decoded bytes)"),
             ));
         }
         hasher.update(&chunk);
@@ -725,7 +723,10 @@ fn github_headers(token: Option<&str>) -> Result<HeaderMap, AppError> {
     );
     if let Some(tok) = token {
         let hv = HeaderValue::from_str(&format!("Bearer {tok}")).map_err(|_| {
-            AppError::new(ErrorCode::InvalidArgs, "invalid GITHUB_TOKEN header characters")
+            AppError::new(
+                ErrorCode::InvalidArgs,
+                "invalid GITHUB_TOKEN header characters",
+            )
         })?;
         headers.insert(AUTHORIZATION, hv);
     }
@@ -733,7 +734,10 @@ fn github_headers(token: Option<&str>) -> Result<HeaderMap, AppError> {
 }
 
 fn is_40_hex_sha(raw: &str) -> bool {
-    raw.len() == 40 && raw.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    raw.len() == 40
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// Searches presets via `GET /v1/presets`.
@@ -742,7 +746,10 @@ pub async fn search_presets(
     query: &SearchQuery,
 ) -> Result<SearchResponse, AppError> {
     let mut url = Url::parse(&join_base(&client.registry_url, "v1/presets")).map_err(|err| {
-        AppError::new(ErrorCode::RegistryError, format!("invalid search URL: {err}"))
+        AppError::new(
+            ErrorCode::RegistryError,
+            format!("invalid search URL: {err}"),
+        )
     })?;
     {
         let mut qp = url.query_pairs_mut();
@@ -795,10 +802,16 @@ async fn fetch_registry_detail(
     name: &str,
     rev: Option<&str>,
 ) -> Result<RegistryPresetDetail, AppError> {
-    let mut url =
-        Url::parse(&join_base(&client.registry_url, &format!("v1/presets/{name}"))).map_err(
-            |err| AppError::new(ErrorCode::RegistryError, format!("invalid preset URL: {err}")),
-        )?;
+    let mut url = Url::parse(&join_base(
+        &client.registry_url,
+        &format!("v1/presets/{name}"),
+    ))
+    .map_err(|err| {
+        AppError::new(
+            ErrorCode::RegistryError,
+            format!("invalid preset URL: {err}"),
+        )
+    })?;
     if let Some(r) = rev {
         validate_rev(r)?;
         url.query_pairs_mut().append_pair("rev", r);
@@ -883,7 +896,10 @@ async fn resolve_github_commit_sha(
 
     let commit_url = join_base(
         &client.github_api_base,
-        &format!("repos/{owner}/{repo}/commits/{}", percent_encode_ref(&target_ref)),
+        &format!(
+            "repos/{owner}/{repo}/commits/{}",
+            percent_encode_ref(&target_ref)
+        ),
     );
     let resp = client
         .github_get
@@ -898,7 +914,9 @@ async fn resolve_github_commit_sha(
             )
         })?;
     if !resp.status().is_success() {
-        return Err(map_http_error(resp, &format!("GitHub commit {owner}/{repo}@{target_ref}")).await);
+        return Err(
+            map_http_error(resp, &format!("GitHub commit {owner}/{repo}@{target_ref}")).await,
+        );
     }
     let val: serde_json::Value = resp.json().await.map_err(|err| {
         AppError::new(
@@ -1077,12 +1095,17 @@ pub async fn stage_remote_preset(
                         ),
                     ));
                 }
-                let resp = client.registry_get.get(file_url).send().await.map_err(|err| {
-                    AppError::new(
-                        ErrorCode::RegistryError,
-                        format!("failed to download {:?}: {err}", entry.path),
-                    )
-                })?;
+                let resp = client
+                    .registry_get
+                    .get(file_url)
+                    .send()
+                    .await
+                    .map_err(|err| {
+                        AppError::new(
+                            ErrorCode::RegistryError,
+                            format!("failed to download {:?}: {err}", entry.path),
+                        )
+                    })?;
                 if !resp.status().is_success() {
                     return Err(map_http_error(resp, &format!("download {:?}", entry.path)).await);
                 }
@@ -1128,8 +1151,7 @@ pub async fn stage_remote_preset(
             subdir,
             git_ref,
         } => {
-            let sha =
-                resolve_github_commit_sha(client, owner, repo, git_ref.as_deref()).await?;
+            let sha = resolve_github_commit_sha(client, owner, repo, git_ref.as_deref()).await?;
             let headers = github_headers(client.github_token.as_deref())?;
             let effective_sub = subdir.as_deref().unwrap_or(".");
 
@@ -1165,7 +1187,9 @@ pub async fn stage_remote_preset(
                 };
                 return Err(AppError::new(
                     ErrorCode::RegistryError,
-                    format!("{PRESET_FILE_NAME} not found in github:{owner}/{repo}/{effective_sub}"),
+                    format!(
+                        "{PRESET_FILE_NAME} not found in github:{owner}/{repo}/{effective_sub}"
+                    ),
                 )
                 .with_hint(hint));
             }
@@ -1180,7 +1204,10 @@ pub async fn stage_remote_preset(
             )
             .await?;
             let p_text = String::from_utf8(p_bytes).map_err(|_| {
-                AppError::new(ErrorCode::RegistryError, "remote preset.toml is not valid UTF-8")
+                AppError::new(
+                    ErrorCode::RegistryError,
+                    "remote preset.toml is not valid UTF-8",
+                )
             })?;
             total_bytes = total_bytes.saturating_add(p_text.len());
             fs::write(temp_dir.join(PRESET_FILE_NAME), p_text.as_bytes()).map_err(|err| {
@@ -1306,7 +1333,10 @@ pub async fn stage_remote_preset(
         if !rep.valid {
             return Err(AppError::new(
                 ErrorCode::RegistryError,
-                format!("remote meta.toml failed validation: {}", rep.errors.join("; ")),
+                format!(
+                    "remote meta.toml failed validation: {}",
+                    rep.errors.join("; ")
+                ),
             ));
         }
         parsed
@@ -1378,9 +1408,7 @@ pub async fn stage_remote_preset(
 
     let version = meta_spec.as_ref().map(|m| m.version.clone());
     let last_verified_at = meta_spec.as_ref().map(|m| m.last_verified_at.clone());
-    let min_cli_version = meta_spec
-        .as_ref()
-        .and_then(|m| m.min_cli_version.clone());
+    let min_cli_version = meta_spec.as_ref().and_then(|m| m.min_cli_version.clone());
 
     let provenance = SourceProvenance {
         schema_version: 1,
@@ -1442,7 +1470,10 @@ pub fn commit_staged_install(
     if exists && !force {
         return Err(AppError::new(
             ErrorCode::InvalidArgs,
-            format!("preset directory already exists at {}", target_dir.display()),
+            format!(
+                "preset directory already exists at {}",
+                target_dir.display()
+            ),
         )
         .with_hint("Use `manual-browser preset update` or pass --force to replace it."));
     }
@@ -1451,13 +1482,19 @@ pub fn commit_staged_install(
 
     let backup_dir = if exists {
         let parent = target_dir.parent().ok_or_else(|| {
-            AppError::new(ErrorCode::DaemonError, "target preset directory has no parent")
+            AppError::new(
+                ErrorCode::DaemonError,
+                "target preset directory has no parent",
+            )
         })?;
         let backup = parent.join(format!(".tmp-backup-{}", Uuid::new_v4().simple()));
         fs::rename(target_dir, &backup).map_err(|err| {
             AppError::new(
                 ErrorCode::DaemonError,
-                format!("failed to back up existing preset {}: {err}", target_dir.display()),
+                format!(
+                    "failed to back up existing preset {}: {err}",
+                    target_dir.display()
+                ),
             )
         })?;
         Some(backup)
@@ -1583,7 +1620,11 @@ pub async fn submit_report(
         _ => None,
     };
 
-    let report_url = format!("{}/p/{}#report", client.registry_base_str(), valid_name.as_str());
+    let report_url = format!(
+        "{}/p/{}#report",
+        client.registry_base_str(),
+        valid_name.as_str()
+    );
     let bearer = token
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1620,11 +1661,16 @@ pub async fn submit_report(
         .map_err(|err| {
             AppError::new(
                 ErrorCode::RegistryError,
-                format!("failed to submit report for {:?}: {err}", valid_name.as_str()),
+                format!(
+                    "failed to submit report for {:?}: {err}",
+                    valid_name.as_str()
+                ),
             )
         })?;
     if !resp.status().is_success() {
-        return Err(map_http_error(resp, &format!("submit report {:?}", valid_name.as_str())).await);
+        return Err(
+            map_http_error(resp, &format!("submit report {:?}", valid_name.as_str())).await,
+        );
     }
     resp.json::<ReportResponse>().await.map_err(|err| {
         AppError::new(

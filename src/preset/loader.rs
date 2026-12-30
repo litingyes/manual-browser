@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, ErrorCode};
 use crate::preset::matcher::host_matches_pattern;
-use crate::preset::schema::{parse_and_compile_preset, CompiledPreset, PresetName};
+use crate::preset::schema::{CompiledPreset, PresetName, parse_and_compile_preset};
 
 /// Where a preset was discovered from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -187,8 +187,8 @@ pub fn discover_presets(
     }
 
     let user_dir = home.join("presets");
-    let same_as_project =
-        project_presets_dir.is_some_and(|project_dir| paths_refer_to_same_dir(project_dir, &user_dir));
+    let same_as_project = project_presets_dir
+        .is_some_and(|project_dir| paths_refer_to_same_dir(project_dir, &user_dir));
     if !same_as_project {
         scan_presets_root(&user_dir, PresetSource::User, &mut seen, &mut entries);
     }
@@ -230,16 +230,16 @@ pub fn is_symlink_or_exists(path: &Path) -> bool {
 }
 
 /// Loads and compiles a preset from a concrete preset directory.
-pub fn load_preset_from_dir(dir: &Path, source: PresetSource) -> Result<LoadedPresetHandle, AppError> {
-    let dir_name = dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| {
-            AppError::new(
-                ErrorCode::PresetInvalid,
-                format!("invalid preset directory path {}", dir.display()),
-            )
-        })?;
+pub fn load_preset_from_dir(
+    dir: &Path,
+    source: PresetSource,
+) -> Result<LoadedPresetHandle, AppError> {
+    let dir_name = dir.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
+        AppError::new(
+            ErrorCode::PresetInvalid,
+            format!("invalid preset directory path {}", dir.display()),
+        )
+    })?;
     let expected_name = PresetName::parse(dir_name)?;
 
     if !is_symlink_or_exists(dir) {
@@ -258,7 +258,8 @@ pub fn load_preset_from_dir(dir: &Path, source: PresetSource) -> Result<LoadedPr
     let toml_path = dir.join("preset.toml");
     let (content, modified, len) = read_toml_with_stamp(&toml_path, false)?;
     let has_guide = dir.join("guide.md").is_file();
-    let (compiled, _report) = parse_and_compile_preset(&content, expected_name.as_str(), has_guide)?;
+    let (compiled, _report) =
+        parse_and_compile_preset(&content, expected_name.as_str(), has_guide)?;
 
     Ok(LoadedPresetHandle {
         source,
@@ -287,9 +288,7 @@ pub fn match_presets_for_host(
                 code: "preset_invalid_skipped".to_string(),
                 preset: entry.name,
                 path: entry.dir.join("preset.toml"),
-                message: entry
-                    .error
-                    .unwrap_or_else(|| "invalid preset".to_string()),
+                message: entry.error.unwrap_or_else(|| "invalid preset".to_string()),
             });
             continue;
         };
@@ -405,11 +404,7 @@ fn read_toml_with_stamp(
     is_reload: bool,
 ) -> Result<(String, Option<SystemTime>, u64), AppError> {
     let mut file = fs::File::open(toml_path).map_err(|err| {
-        let action = if is_reload {
-            "reload"
-        } else {
-            "load"
-        };
+        let action = if is_reload { "reload" } else { "load" };
         AppError::new(
             ErrorCode::PresetInvalid,
             format!("failed to {action} {}: {err}", toml_path.display()),
@@ -523,7 +518,11 @@ domains = [{domains_toml}]
         let tmp = TempDir::new("shadowing");
         let mb_home = tmp.path().join("mb-home");
         let user_presets = mb_home.join("presets");
-        let project_presets = tmp.path().join("repo").join(".manual-browser").join("presets");
+        let project_presets = tmp
+            .path()
+            .join("repo")
+            .join(".manual-browser")
+            .join("presets");
         fs::create_dir_all(&user_presets).unwrap();
         fs::create_dir_all(&project_presets).unwrap();
 
@@ -597,7 +596,11 @@ domains = [{domains_toml}]
         let tmp = TempDir::new("ambiguous");
         let mb_home = tmp.path().join("mb-home");
         let user_presets = mb_home.join("presets");
-        let project_presets = tmp.path().join("repo").join(".manual-browser").join("presets");
+        let project_presets = tmp
+            .path()
+            .join("repo")
+            .join(".manual-browser")
+            .join("presets");
         fs::create_dir_all(&user_presets).unwrap();
         fs::create_dir_all(&project_presets).unwrap();
 
@@ -645,7 +648,11 @@ domains = [{domains_toml}]
         assert!(!handle.reload_if_changed().unwrap());
 
         let toml_path = handle.toml_path();
-        let v2 = valid_toml("google-flow", &["flow.google.com"], "v2 updated description");
+        let v2 = valid_toml(
+            "google-flow",
+            &["flow.google.com"],
+            "v2 updated description",
+        );
         fs::write(&toml_path, &v2).unwrap();
         let future_time = SystemTime::now() + Duration::from_secs(5);
         fs::OpenOptions::new()

@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, ErrorCode};
 use crate::preset::explore::{
-    read_explore_journal, redact_path_string, sanitize_host, sanitize_short_text,
-    summarize_journal, ExploreSummary, InteractionSummary, MAX_EXPLORE_TEXT_CHARS,
+    ExploreSummary, InteractionSummary, MAX_EXPLORE_TEXT_CHARS, read_explore_journal,
+    redact_path_string, sanitize_host, sanitize_short_text, summarize_journal,
 };
 use crate::preset::matcher::{normalize_host_pattern, normalize_url_glob};
 use crate::preset::meta::{CivilDate, META_FILE_NAME, PLACEHOLDER_MAINTAINER, validate_meta_toml};
-use crate::preset::schema::{validate_preset_toml, PresetName};
+use crate::preset::schema::{PresetName, validate_preset_toml};
 
 const DEFAULT_HANDOFF_URLS: &[&str] = &[
     "*.recaptcha.net/*",
@@ -87,22 +87,8 @@ const DESTRUCTIVE_ACTION_KEYWORDS: &[&str] = &[
 ];
 
 const HEAVY_ACTION_KEYWORDS: &[&str] = &[
-    "generate",
-    "create",
-    "submit",
-    "publish",
-    "export",
-    "run",
-    "render",
-    "deploy",
-    "send",
-    "post",
-    "生成",
-    "创建",
-    "提交",
-    "发布",
-    "导出",
-    "运行",
+    "generate", "create", "submit", "publish", "export", "run", "render", "deploy", "send", "post",
+    "生成", "创建", "提交", "发布", "导出", "运行",
 ];
 
 /// Files created by `preset init` or `preset draft`.
@@ -144,7 +130,12 @@ pub fn init_preset_dir_with_meta(
     let meta_content = with_meta.then(|| render_starter_meta(CivilDate::today_utc()));
 
     validate_generated_toml(&toml_content, preset_name.as_str())?;
-    write_preset_files(&files, &toml_content, &guide_content, meta_content.as_deref())?;
+    write_preset_files(
+        &files,
+        &toml_content,
+        &guide_content,
+        meta_content.as_deref(),
+    )?;
     Ok(files)
 }
 
@@ -175,7 +166,9 @@ pub fn synthesize_draft_from_journal_with_meta(
             ErrorCode::InvalidArgs,
             format!("exploration journal at {} is empty", journal_path.display()),
         )
-        .with_hint("Record navigation or interactions with `--explore` before running `preset draft`."));
+        .with_hint(
+            "Record navigation or interactions with `--explore` before running `preset draft`.",
+        ));
     }
 
     let summary = summarize_journal(&events);
@@ -184,7 +177,12 @@ pub fn synthesize_draft_from_journal_with_meta(
     let meta_content = with_meta.then(|| render_starter_meta(CivilDate::today_utc()));
 
     validate_generated_toml(&toml_content, preset_name.as_str())?;
-    write_preset_files(&files, &toml_content, &guide_content, meta_content.as_deref())?;
+    write_preset_files(
+        &files,
+        &toml_content,
+        &guide_content,
+        meta_content.as_deref(),
+    )?;
     Ok((files, summary))
 }
 
@@ -268,7 +266,10 @@ fn write_preset_files(
         if !report.valid {
             return Err(AppError::new(
                 ErrorCode::PresetInvalid,
-                format!("generated meta.toml failed validation: {}", report.errors.join("; ")),
+                format!(
+                    "generated meta.toml failed validation: {}",
+                    report.errors.join("; ")
+                ),
             ));
         }
         fs::write(meta_path, meta_toml).map_err(|err| {
@@ -401,11 +402,19 @@ fn render_init_toml(preset_name: &str, domain: &str) -> String {
         "description = {}",
         toml_quote(&format!("Site preset for {preset_name}"))
     );
-    let _ = writeln!(out, "domains = {}", toml_string_array(&[domain.to_string()]));
+    let _ = writeln!(
+        out,
+        "domains = {}",
+        toml_string_array(&[domain.to_string()])
+    );
     let _ = writeln!(out, "default_pace = \"natural\"");
     let _ = writeln!(out);
     let _ = writeln!(out, "[access]");
-    let _ = writeln!(out, "# allow_domains = {}", toml_string_array(&[domain.to_string()]));
+    let _ = writeln!(
+        out,
+        "# allow_domains = {}",
+        toml_string_array(&[domain.to_string()])
+    );
     let _ = writeln!(out, "# deny_urls = [\"*/account/delete*\"]");
     let _ = writeln!(out, "handoff_urls = {}", toml_string_array(&handoff_urls));
     let _ = writeln!(
@@ -571,11 +580,7 @@ fn render_draft_toml(preset_name: &str, summary: &ExploreSummary) -> String {
         "description = {}",
         toml_quote(&format!("Draft site preset for {preset_name}"))
     );
-    let _ = writeln!(
-        out,
-        "domains = {}",
-        toml_string_array(&[primary_domain])
-    );
+    let _ = writeln!(out, "domains = {}", toml_string_array(&[primary_domain]));
     let _ = writeln!(out, "default_pace = \"natural\"");
     let _ = writeln!(out);
     let _ = writeln!(out, "[access]");
@@ -764,7 +769,10 @@ fn rule_commands_and_keys(interaction: &InteractionSummary) -> (Vec<String>, Vec
             return (vec!["press".to_string()], vec![key]);
         }
     }
-    (vec!["click".to_string(), "dblclick".to_string()], Vec::new())
+    (
+        vec!["click".to_string(), "dblclick".to_string()],
+        Vec::new(),
+    )
 }
 
 fn render_draft_guide(preset_name: &str, summary: &ExploreSummary) -> String {
@@ -954,9 +962,9 @@ mod tests {
     use crate::config::SessionId;
     use crate::error::ErrorCode;
     use crate::preset::explore::{
-        explore_journal_path, redact_url_for_explore, ExploreEvent, ExploreRecorder,
+        ExploreEvent, ExploreRecorder, explore_journal_path, redact_url_for_explore,
     };
-    use crate::preset::schema::{validate_preset_toml, ActionRuleMode, PresetSpec};
+    use crate::preset::schema::{ActionRuleMode, PresetSpec, validate_preset_toml};
 
     struct TempDir(PathBuf);
 
@@ -1002,8 +1010,7 @@ mod tests {
             .expect_err("duplicate without force should fail");
         assert_eq!(err.code, ErrorCode::InvalidArgs);
         assert!(
-            err.hint.as_deref().unwrap_or("").contains("--force")
-                || err.message.contains("exists"),
+            err.hint.as_deref().unwrap_or("").contains("--force") || err.message.contains("exists"),
             "expected existing-dir error/hint, got: {err:?}"
         );
 
@@ -1013,7 +1020,8 @@ mod tests {
 
         let default_domain = init_preset_dir("default-dom", None, &presets_root, false)
             .expect("init with None domain");
-        let default_toml = fs::read_to_string(&default_domain.toml_path).expect("read default toml");
+        let default_toml =
+            fs::read_to_string(&default_domain.toml_path).expect("read default toml");
         assert!(validate_preset_toml(&default_toml, "default-dom", true).valid);
     }
 
@@ -1155,16 +1163,18 @@ mod tests {
         let allow = spec.access.allow_domains.expect("allow_domains set");
         assert!(allow.contains(&"flow.google.com".to_string()));
         assert!(allow.contains(&"accounts.google.com".to_string()));
-        assert!(spec
-            .access
-            .handoff_urls
-            .iter()
-            .any(|u| u == "accounts.google.com/*"));
-        assert!(spec
-            .access
-            .handoff_urls
-            .iter()
-            .any(|u| u.contains("recaptcha.net")));
+        assert!(
+            spec.access
+                .handoff_urls
+                .iter()
+                .any(|u| u == "accounts.google.com/*")
+        );
+        assert!(
+            spec.access
+                .handoff_urls
+                .iter()
+                .any(|u| u.contains("recaptcha.net"))
+        );
 
         assert!(
             spec.action_rules.iter().any(|r| {
@@ -1268,16 +1278,17 @@ mod tests {
             report.errors, toml_str
         );
         let spec: PresetSpec = toml::from_str(&toml_str).unwrap();
-        assert!(spec
-            .access
-            .handoff_urls
-            .iter()
-            .any(|u| u == "app.example.com/billing/checkout*"));
-        assert!(spec
-            .action_rules
-            .iter()
-            .any(|r| r.commands.contains(&crate::preset::schema::ActionCommand::Press)
-                && r.match_key == vec!["Enter".to_string()]));
+        assert!(
+            spec.access
+                .handoff_urls
+                .iter()
+                .any(|u| u == "app.example.com/billing/checkout*")
+        );
+        assert!(spec.action_rules.iter().any(|r| {
+            r.commands
+                .contains(&crate::preset::schema::ActionCommand::Press)
+                && r.match_key == vec!["Enter".to_string()]
+        }));
         assert_eq!(spec.budget.min_write_interval_ms, Some(5_000));
     }
 
@@ -1323,9 +1334,8 @@ mod tests {
         )
         .unwrap();
 
-        let (created, _) =
-            synthesize_draft_from_journal("safe-flow", &jpath, &presets_root, false)
-                .expect("synthesize draft from crafted journal");
+        let (created, _) = synthesize_draft_from_journal("safe-flow", &jpath, &presets_root, false)
+            .expect("synthesize draft from crafted journal");
 
         let toml_str = fs::read_to_string(&created.toml_path).unwrap();
         let guide_str = fs::read_to_string(&created.guide_path).unwrap();
@@ -1344,16 +1354,14 @@ mod tests {
         );
 
         // No uncommented breakout lines and no control characters anywhere in generated files.
-        assert!(toml_str
-            .lines()
-            .filter(|l| l.contains("pwn"))
-            .all(|l| l.trim_start().starts_with('#')));
-        assert!(!toml_str
-            .chars()
-            .any(|c| c.is_control() && c != '\n'));
-        assert!(!guide_str
-            .chars()
-            .any(|c| c.is_control() && c != '\n'));
+        assert!(
+            toml_str
+                .lines()
+                .filter(|l| l.contains("pwn"))
+                .all(|l| l.trim_start().starts_with('#'))
+        );
+        assert!(!toml_str.chars().any(|c| c.is_control() && c != '\n'));
+        assert!(!guide_str.chars().any(|c| c.is_control() && c != '\n'));
         assert!(!guide_str.contains("\n## Injected Heading"));
         assert!(!guide_str.contains("\n[[action_rules]]"));
     }
@@ -1374,9 +1382,18 @@ mod tests {
         )
         .unwrap();
         assert!(created.meta_path.as_ref().unwrap().is_file());
-        let rep = crate::preset::verify::verify_preset_dir(&created.dir, "starter-app", true, today);
-        assert!(rep.valid, "init --with-meta should pass strict verify: {:?}", rep.errors);
-        assert!(rep.warnings.iter().any(|w| w.contains(PLACEHOLDER_MAINTAINER)));
+        let rep =
+            crate::preset::verify::verify_preset_dir(&created.dir, "starter-app", true, today);
+        assert!(
+            rep.valid,
+            "init --with-meta should pass strict verify: {:?}",
+            rep.errors
+        );
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.contains(PLACEHOLDER_MAINTAINER))
+        );
 
         let session = SessionId::parse("draft-v2").unwrap();
         let mut rec = ExploreRecorder::new(&home, &session, true).unwrap();

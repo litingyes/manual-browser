@@ -208,11 +208,11 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
                 .get("checked_tabs")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            let cleared = data
-                .get("cleared_handoff")
-                .is_some_and(|v| !v.is_null());
+            let cleared = data.get("cleared_handoff").is_some_and(|v| !v.is_null());
             if cleared {
-                format!("resumed preset {preset} (cleared pending handoff; checked {checked} tab(s))")
+                format!(
+                    "resumed preset {preset} (cleared pending handoff; checked {checked} tab(s))"
+                )
             } else {
                 format!("preset {preset} active (no pending handoff; checked {checked} tab(s))")
             }
@@ -229,10 +229,7 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
                     .get("journal_path")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let count = data
-                    .get("event_count")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                let count = data.get("event_count").and_then(Value::as_u64).unwrap_or(0);
                 let pace = data.get("pace").and_then(Value::as_str).unwrap_or("");
                 format!(
                     "exploring: {exploring}\njournal_path: {path}\nevent_count: {count}\npace: {pace}"
@@ -326,7 +323,10 @@ fn format_preset_show(data: &Value) -> String {
     let valid = data.get("valid").and_then(Value::as_bool).unwrap_or(false);
     let toml_path = data.get("toml_path").and_then(Value::as_str).unwrap_or("");
     let guide_path = data.get("guide_path").and_then(Value::as_str).unwrap_or("");
-    let has_guide = data.get("has_guide").and_then(Value::as_bool).unwrap_or(false);
+    let has_guide = data
+        .get("has_guide")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     lines.push(format!("preset: {name} [{source}]"));
     lines.push(format!("valid: {valid}"));
@@ -363,7 +363,10 @@ fn format_preset_show(data: &Value) -> String {
         lines.push(format!("error: {err}"));
     }
 
-    if let Some(warnings) = data.pointer("/validation/warnings").and_then(Value::as_array) {
+    if let Some(warnings) = data
+        .pointer("/validation/warnings")
+        .and_then(Value::as_array)
+    {
         for w in warnings.iter().filter_map(Value::as_str) {
             lines.push(format!("warning: {w}"));
         }
@@ -383,9 +386,7 @@ fn format_preset_show(data: &Value) -> String {
             .pointer("/usage/writes_this_session")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let handoff = live
-            .get("handoff_pending")
-            .is_some_and(|v| !v.is_null());
+        let handoff = live.get("handoff_pending").is_some_and(|v| !v.is_null());
         lines.push(format!(
             "live: active (binding={binding}, writes_min={writes_min}, writes_hour={writes_hr}, writes_session={writes_sess}, handoff_pending={handoff})"
         ));
@@ -481,7 +482,10 @@ fn format_explore_summary(data: &Value) -> String {
             for (idx, step) in steps.iter().take(20).enumerate() {
                 let s = step.get("summary").and_then(Value::as_str).unwrap_or("");
                 let host = step.get("host").and_then(Value::as_str).unwrap_or("");
-                let path_pat = step.get("path_pattern").and_then(Value::as_str).unwrap_or("");
+                let path_pat = step
+                    .get("path_pattern")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 lines.push(format!("  {}. {s} @ {host}{path_pat}", idx + 1));
             }
         }
@@ -503,10 +507,18 @@ fn format_explore_summary(data: &Value) -> String {
 
 fn format_explore_capture(data: &Value) -> String {
     let host = data.get("host").and_then(Value::as_str).unwrap_or("");
-    let path_pat = data.get("path_pattern").and_then(Value::as_str).unwrap_or("");
+    let path_pat = data
+        .get("path_pattern")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let refs = data.get("ref_count").and_then(Value::as_u64).unwrap_or(0);
-    let lms = data.get("landmark_count").and_then(Value::as_u64).unwrap_or(0);
-    let mut lines = vec![format!("captured {host}{path_pat} ({refs} refs, {lms} landmarks)")];
+    let lms = data
+        .get("landmark_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut lines = vec![format!(
+        "captured {host}{path_pat} ({refs} refs, {lms} landmarks)"
+    )];
     if let Some(note) = data.get("note").and_then(Value::as_str) {
         lines.push(format!("  note: {note}"));
     }
@@ -552,9 +564,17 @@ fn format_preset_verify(data: &Value) -> String {
     }
     if let Some(live) = data.get("live").filter(|v| !v.is_null()) {
         let host = live.get("host").and_then(Value::as_str).unwrap_or("");
-        let dom_ok = live.get("domain_match").and_then(Value::as_bool).unwrap_or(false);
-        let allow_ok = live.get("allow_domains_ok").and_then(Value::as_bool).unwrap_or(false);
-        lines.push(format!("live: host={host} domain_match={dom_ok} allow_domains_ok={allow_ok}"));
+        let dom_ok = live
+            .get("domain_match")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let allow_ok = live
+            .get("allow_domains_ok")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        lines.push(format!(
+            "live: host={host} domain_match={dom_ok} allow_domains_ok={allow_ok}"
+        ));
         if let Some(rules) = live.get("action_rules").and_then(Value::as_array) {
             for r in rules {
                 let id = r.get("id").and_then(Value::as_str).unwrap_or("");
@@ -589,18 +609,34 @@ fn format_preset_search(data: &Value) -> String {
         let domains = item
             .get("domains")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(","))
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
             .unwrap_or_default();
-        let desc = item.get("description").and_then(Value::as_str).unwrap_or("");
-        lines.push(format!("{name}  v{ver}  [{health}]  [{domains}]  verified={verified}  {desc}"));
+        let desc = item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        lines.push(format!(
+            "{name}  v{ver}  [{health}]  [{domains}]  verified={verified}  {desc}"
+        ));
     }
     lines.join("\n")
 }
 
 fn format_preset_install(data: &Value) -> String {
     let mut lines = Vec::new();
-    let installed = data.get("installed").and_then(Value::as_bool).unwrap_or(false);
-    let dry_run = data.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let installed = data
+        .get("installed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let dry_run = data
+        .get("dry_run")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let name = data
         .pointer("/summary/local_name")
         .or_else(|| data.get("name"))
@@ -610,7 +646,9 @@ fn format_preset_install(data: &Value) -> String {
     if installed {
         lines.push(format!("installed preset {name} -> {target}"));
     } else if dry_run {
-        lines.push(format!("dry-run security audit for {name} (not installed):"));
+        lines.push(format!(
+            "dry-run security audit for {name} (not installed):"
+        ));
     } else {
         lines.push(format!("security audit for {name}:"));
     }
@@ -619,11 +657,19 @@ fn format_preset_install(data: &Value) -> String {
         let domains = summary
             .get("domains")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
             .unwrap_or_default();
         lines.push(format!("  rev: {rev}"));
         lines.push(format!("  domains: {domains}"));
-        if let Some(hw) = summary.get("highlighted_warnings").and_then(Value::as_array) {
+        if let Some(hw) = summary
+            .get("highlighted_warnings")
+            .and_then(Value::as_array)
+        {
             for w in hw.iter().filter_map(Value::as_str) {
                 lines.push(format!("  WARNING: {w}"));
             }

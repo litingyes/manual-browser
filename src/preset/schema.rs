@@ -22,11 +22,11 @@ impl PresetName {
         if !is_valid_slug(raw) {
             return Err(AppError::new(
                 ErrorCode::PresetInvalid,
-                format!(
-                    "invalid preset name {raw:?}: must match ^[a-z0-9][a-z0-9_-]{{0,63}}$"
-                ),
+                format!("invalid preset name {raw:?}: must match ^[a-z0-9][a-z0-9_-]{{0,63}}$"),
             )
-            .with_hint("Use 1-64 lowercase ASCII letters, digits, '_' or '-', starting with [a-z0-9]."));
+            .with_hint(
+                "Use 1-64 lowercase ASCII letters, digits, '_' or '-', starting with [a-z0-9].",
+            ));
         }
         Ok(Self(raw.to_string()))
     }
@@ -515,7 +515,10 @@ fn compile_preset_inner(
         };
 
         let has_any_matcher = !match_role.is_empty()
-            || rule.match_name_regex.as_ref().is_some_and(|s| !s.is_empty())
+            || rule
+                .match_name_regex
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
             || !match_key.is_empty()
             || rule.match_url_glob.as_ref().is_some_and(|s| !s.is_empty());
         if !has_any_matcher {

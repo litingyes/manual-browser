@@ -836,23 +836,21 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
                 }
                 return Ok(None);
             }
-            PresetCommand::Report { status, reason, .. } => {
-                match (status, reason) {
-                    (ReportStatusArg::Broken, None) => {
-                        return Err(AppError::new(
-                            ErrorCode::InvalidArgs,
-                            "`--reason` is required when `--status broken`",
-                        ));
-                    }
-                    (ReportStatusArg::Working, Some(_)) => {
-                        return Err(AppError::new(
-                            ErrorCode::InvalidArgs,
-                            "`--reason` cannot be set when `--status working`",
-                        ));
-                    }
-                    _ => return Ok(None),
+            PresetCommand::Report { status, reason, .. } => match (status, reason) {
+                (ReportStatusArg::Broken, None) => {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgs,
+                        "`--reason` is required when `--status broken`",
+                    ));
                 }
-            }
+                (ReportStatusArg::Working, Some(_)) => {
+                    return Err(AppError::new(
+                        ErrorCode::InvalidArgs,
+                        "`--reason` cannot be set when `--status working`",
+                    ));
+                }
+                _ => return Ok(None),
+            },
             PresetCommand::Resume => DaemonCommand::PresetResume,
             PresetCommand::Explore { action } => match action {
                 PresetExploreCommand::Start { fresh } => {
@@ -1076,7 +1074,13 @@ mod tests {
     #[test]
     fn test_cli_parses_preset_commands_and_rejects_bypass_flags() {
         let valid_cases: &[&[&str]] = &[
-            &["manual-browser", "--preset", "google-flow", "open", "https://example.com"],
+            &[
+                "manual-browser",
+                "--preset",
+                "google-flow",
+                "open",
+                "https://example.com",
+            ],
             &["manual-browser", "--explore", "open", "https://example.com"],
             &["manual-browser", "preset", "list"],
             &["manual-browser", "preset", "show", "google-flow"],
@@ -1124,7 +1128,8 @@ mod tests {
             });
         }
 
-        let with_preset = parse_from(["manual-browser", "--preset", "google-flow", "status"]).unwrap();
+        let with_preset =
+            parse_from(["manual-browser", "--preset", "google-flow", "status"]).unwrap();
         assert_eq!(with_preset.preset.as_deref(), Some("google-flow"));
         assert!(!with_preset.explore);
 
@@ -1198,19 +1203,66 @@ mod tests {
         assert_eq!(resolve_registry_timeout_ms(&capped_cli), 60_000);
 
         let valid_cases: &[&[&str]] = &[
-            &["manual-browser", "preset", "explore", "capture", "--note", "Export modal"],
+            &[
+                "manual-browser",
+                "preset",
+                "explore",
+                "capture",
+                "--note",
+                "Export modal",
+            ],
             &["manual-browser", "preset", "init", "foo", "--with-meta"],
             &["manual-browser", "preset", "draft", "foo", "--with-meta"],
             &["manual-browser", "preset", "verify"],
-            &["manual-browser", "preset", "verify", "foo", "--live", "--strict"],
-            &["manual-browser", "preset", "search", "docs", "--tag", "wiki", "--status", "healthy"],
+            &[
+                "manual-browser",
+                "preset",
+                "verify",
+                "foo",
+                "--live",
+                "--strict",
+            ],
+            &[
+                "manual-browser",
+                "preset",
+                "search",
+                "docs",
+                "--tag",
+                "wiki",
+                "--status",
+                "healthy",
+            ],
             &["manual-browser", "preset", "install", "demo", "--dry-run"],
-            &["manual-browser", "preset", "install", "github:org/repo/presets/demo@main", "--yes"],
+            &[
+                "manual-browser",
+                "preset",
+                "install",
+                "github:org/repo/presets/demo@main",
+                "--yes",
+            ],
             &["manual-browser", "preset", "update", "--all", "--yes"],
             &["manual-browser", "preset", "update", "demo", "--force"],
             &["manual-browser", "preset", "remove", "demo", "--yes"],
-            &["manual-browser", "preset", "report", "demo", "--status", "working"],
-            &["manual-browser", "preset", "report", "demo", "--status", "broken", "--reason", "selector-changed", "--note", "Renamed"],
+            &[
+                "manual-browser",
+                "preset",
+                "report",
+                "demo",
+                "--status",
+                "working",
+            ],
+            &[
+                "manual-browser",
+                "preset",
+                "report",
+                "demo",
+                "--status",
+                "broken",
+                "--reason",
+                "selector-changed",
+                "--note",
+                "Renamed",
+            ],
         ];
         for args in valid_cases {
             let parsed = parse_from(*args).unwrap_or_else(|e| panic!("failed {args:?}: {e}"));
@@ -1222,12 +1274,32 @@ mod tests {
             &["manual-browser", "preset", "verify", "--live"][..],
             &["manual-browser", "preset", "update"][..],
             &["manual-browser", "preset", "update", "demo", "--all"][..],
-            &["manual-browser", "preset", "report", "demo", "--status", "broken"][..],
-            &["manual-browser", "preset", "report", "demo", "--status", "working", "--reason", "other"][..],
+            &[
+                "manual-browser",
+                "preset",
+                "report",
+                "demo",
+                "--status",
+                "broken",
+            ][..],
+            &[
+                "manual-browser",
+                "preset",
+                "report",
+                "demo",
+                "--status",
+                "working",
+                "--reason",
+                "other",
+            ][..],
             &["manual-browser", "preset", "search", "--limit", "101"][..],
         ] {
             let parsed = parse_from(bad).unwrap();
-            assert_eq!(to_daemon_command(&parsed).unwrap_err().exit_code(), 2, "expected exit 2 for {bad:?}");
+            assert_eq!(
+                to_daemon_command(&parsed).unwrap_err().exit_code(),
+                2,
+                "expected exit 2 for {bad:?}"
+            );
         }
     }
 }

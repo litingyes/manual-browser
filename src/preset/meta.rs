@@ -102,7 +102,9 @@ impl SemVer {
             return Err(format!("invalid semver {raw:?}: empty or padded"));
         }
         if raw.starts_with('v') || raw.starts_with('V') {
-            return Err(format!("invalid semver {raw:?}: leading 'v' is not allowed"));
+            return Err(format!(
+                "invalid semver {raw:?}: leading 'v' is not allowed"
+            ));
         }
 
         let (without_build, build) = match raw.split_once('+') {
@@ -114,12 +116,10 @@ impl SemVer {
                 return Err(format!("invalid semver {raw:?}: invalid build metadata"));
             }
             for seg in meta.split('.') {
-                if seg.is_empty()
-                    || !seg
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                {
-                    return Err(format!("invalid semver {raw:?}: invalid build segment {seg:?}"));
+                if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    return Err(format!(
+                        "invalid semver {raw:?}: invalid build segment {seg:?}"
+                    ));
                 }
             }
         }
@@ -140,7 +140,9 @@ impl SemVer {
             .next()
             .ok_or_else(|| format!("invalid semver {raw:?}: missing patch"))?;
         if core_parts.next().is_some() {
-            return Err(format!("invalid semver {raw:?}: expected MAJOR.MINOR.PATCH"));
+            return Err(format!(
+                "invalid semver {raw:?}: expected MAJOR.MINOR.PATCH"
+            ));
         }
 
         let major = parse_semver_num(major_s, raw)?;
@@ -183,7 +185,9 @@ impl SemVer {
 
 fn parse_semver_num(seg: &str, full: &str) -> Result<u64, String> {
     if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("invalid semver {full:?}: non-numeric segment {seg:?}"));
+        return Err(format!(
+            "invalid semver {full:?}: non-numeric segment {seg:?}"
+        ));
     }
     if seg.len() > 1 && seg.starts_with('0') {
         return Err(format!("invalid semver {full:?}: leading zero in {seg:?}"));
@@ -202,20 +206,22 @@ impl Ord for SemVer {
     fn cmp(&self, other: &Self) -> Ordering {
         (self.major, self.minor, self.patch)
             .cmp(&(other.major, other.minor, other.patch))
-            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => {
-                    for (a, b) in self.prerelease.iter().zip(other.prerelease.iter()) {
-                        let ord = a.cmp(b);
-                        if ord != Ordering::Equal {
-                            return ord;
+            .then_with(
+                || match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                    (true, true) => Ordering::Equal,
+                    (true, false) => Ordering::Greater,
+                    (false, true) => Ordering::Less,
+                    (false, false) => {
+                        for (a, b) in self.prerelease.iter().zip(other.prerelease.iter()) {
+                            let ord = a.cmp(b);
+                            if ord != Ordering::Equal {
+                                return ord;
+                            }
                         }
+                        self.prerelease.len().cmp(&other.prerelease.len())
                     }
-                    self.prerelease.len().cmp(&other.prerelease.len())
-                }
-            })
+                },
+            )
     }
 }
 
@@ -250,7 +256,9 @@ impl CivilDate {
             || !bytes[5..7].iter().all(|b| b.is_ascii_digit())
             || !bytes[8..10].iter().all(|b| b.is_ascii_digit())
         {
-            return Err(format!("invalid date {raw:?}: expected digits in YYYY-MM-DD"));
+            return Err(format!(
+                "invalid date {raw:?}: expected digits in YYYY-MM-DD"
+            ));
         }
         let year: i32 = raw[0..4]
             .parse()
@@ -385,7 +393,9 @@ fn is_valid_github_handle(raw: &str) -> bool {
     if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
         return false;
     }
-    bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
 fn is_valid_tag(raw: &str) -> bool {
@@ -402,7 +412,10 @@ fn is_valid_tag(raw: &str) -> bool {
 }
 
 /// Validates a `meta.toml` string against `today` (UTC) and returns compiled spec + report.
-pub fn validate_meta_toml(raw: &str, today: CivilDate) -> (Option<PresetMetaSpec>, ValidationReport) {
+pub fn validate_meta_toml(
+    raw: &str,
+    today: CivilDate,
+) -> (Option<PresetMetaSpec>, ValidationReport) {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -509,7 +522,9 @@ pub fn validate_meta_toml(raw: &str, today: CivilDate) -> (Option<PresetMetaSpec
                     ));
                 }
             }
-            Err(err) => errors.push(format!("meta.toml invalid repository_url {repo_url:?}: {err}")),
+            Err(err) => errors.push(format!(
+                "meta.toml invalid repository_url {repo_url:?}: {err}"
+            )),
         }
     }
 
@@ -665,8 +680,10 @@ mod tests {
 
     impl TempDir {
         fn new(label: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("mb-preset-meta-{label}-{}", Uuid::new_v4().simple()));
+            let dir = std::env::temp_dir().join(format!(
+                "mb-preset-meta-{label}-{}",
+                Uuid::new_v4().simple()
+            ));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -695,12 +712,11 @@ mod tests {
         assert!(beta < release);
         assert_eq!(release, with_build);
         assert!(release < next);
-        assert_eq!(
-            SemVer::parse("1.0.0-alpha.2").unwrap() < SemVer::parse("1.0.0-alpha.10").unwrap(),
-            true
-        );
+        assert!(SemVer::parse("1.0.0-alpha.2").unwrap() < SemVer::parse("1.0.0-alpha.10").unwrap());
 
-        for invalid in ["", "v1.0.0", "V1.0.0", "01.0.0", "1.02.0", "1.0", "1.0.0-", "1.0.0+"] {
+        for invalid in [
+            "", "v1.0.0", "V1.0.0", "01.0.0", "1.02.0", "1.0", "1.0.0-", "1.0.0+",
+        ] {
             assert!(
                 SemVer::parse(invalid).is_err(),
                 "expected invalid semver for {invalid:?}"
@@ -722,7 +738,7 @@ mod tests {
 
         let d90 = CivilDate::from_days_since_epoch(epoch_days - 90).to_string();
         let d91 = CivilDate::from_days_since_epoch(epoch_days - 91).to_string();
-        assert_eq!(evaluate_staleness(&d90, today).0, false);
+        assert!(!evaluate_staleness(&d90, today).0);
         let (stale, msg) = evaluate_staleness(&d91, today);
         assert!(stale);
         assert!(msg.unwrap().contains("91 days ago"));
@@ -771,7 +787,11 @@ repository_url = "https://github.com/example/manual-browser-presets"
         let (s, r) = validate_meta_toml(&placeholder, today);
         assert!(s.is_some());
         assert!(r.valid);
-        assert!(r.warnings.iter().any(|w| w.contains(PLACEHOLDER_MAINTAINER)));
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains(PLACEHOLDER_MAINTAINER))
+        );
     }
 
     #[test]

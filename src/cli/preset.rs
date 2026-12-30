@@ -18,8 +18,8 @@ use crate::preset::{
     discover_presets, evaluate_staleness, explore_journal_path, init_preset_dir_with_meta,
     is_symlink_or_exists, load_preset_by_name, load_preset_from_dir, parse_install_spec,
     read_explore_journal, read_optional_meta, read_source_provenance, search_presets,
-    stage_remote_preset, submit_report, summarize_journal,
-    synthesize_draft_from_journal_with_meta, validate_preset_toml, verify_preset_dir,
+    stage_remote_preset, submit_report, summarize_journal, synthesize_draft_from_journal_with_meta,
+    validate_preset_toml, verify_preset_dir,
 };
 
 /// Resolves the destination presets root directory and [`PresetSource`] for `init`/`draft`/`install`.
@@ -278,7 +278,10 @@ pub fn handle_preset_guide(
         "guide_path": handle.guide_path().display().to_string(),
         "content": content,
     });
-    merge_json_object(&mut data, enrich_meta_fields(handle.dir(), CivilDate::today_utc()));
+    merge_json_object(
+        &mut data,
+        enrich_meta_fields(handle.dir(), CivilDate::today_utc()),
+    );
     Ok(data)
 }
 
@@ -393,7 +396,9 @@ pub fn handle_preset_validate(
             ),
         )
         .with_details(payload)
-        .with_hint("Fix the reported preset.toml errors and re-run `manual-browser preset validate`."));
+        .with_hint(
+            "Fix the reported preset.toml errors and re-run `manual-browser preset validate`.",
+        ));
     }
 
     Ok(payload)
@@ -641,7 +646,9 @@ fn confirm_gate(
 }
 
 fn github_token_env() -> Option<String> {
-    std::env::var("GITHUB_TOKEN").ok().filter(|s| !s.trim().is_empty())
+    std::env::var("GITHUB_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -712,7 +719,10 @@ async fn handle_preset_install(
     if is_symlink_or_exists(&target_dir) && !force {
         return Err(AppError::new(
             ErrorCode::InvalidArgs,
-            format!("preset directory already exists at {}", target_dir.display()),
+            format!(
+                "preset directory already exists at {}",
+                target_dir.display()
+            ),
         )
         .with_hint("Use `manual-browser preset update` or pass --force to replace it."));
     }
@@ -765,7 +775,10 @@ async fn handle_preset_update(
                     let root = project_presets_dir.ok_or_else(|| {
                         AppError::new(
                             ErrorCode::PresetNotFound,
-                            format!("no project presets directory found for {:?}", valid.as_str()),
+                            format!(
+                                "no project presets directory found for {:?}",
+                                valid.as_str()
+                            ),
                         )
                     })?;
                     let cand = root.join(valid.as_str());
@@ -822,12 +835,15 @@ async fn handle_preset_update(
     for (local_name, source, dir) in targets {
         let Some(prov) = read_source_provenance(&dir)? else {
             if all {
-                skipped.push(json!({ "name": local_name, "reason": "local_preset_no_source_json" }));
+                skipped
+                    .push(json!({ "name": local_name, "reason": "local_preset_no_source_json" }));
                 continue;
             }
             return Err(AppError::new(
                 ErrorCode::InvalidArgs,
-                format!("preset {local_name:?} was not installed from a remote source (missing .source.json)"),
+                format!(
+                    "preset {local_name:?} was not installed from a remote source (missing .source.json)"
+                ),
             ));
         };
 
@@ -843,18 +859,19 @@ async fn handle_preset_update(
         }
 
         let effective_registry = registry.or(prov.registry_url.as_deref());
-        let client = RegistryClient::new(effective_registry, registry_timeout_ms, github_token_env())?;
+        let client =
+            RegistryClient::new(effective_registry, registry_timeout_ms, github_token_env())?;
         let remote = check_remote_update(&client, &prov).await?;
         if remote.latest_rev == prov.rev {
             up_to_date.push(json!({ "name": local_name, "rev": prov.rev }));
             continue;
         }
 
-        let parent = dir.parent().ok_or_else(|| {
-            AppError::new(ErrorCode::DaemonError, "preset dir has no parent")
-        })?;
-        let staged = stage_remote_preset(&client, &remote.spec, parent, Some(&local_name), force)
-            .await?;
+        let parent = dir
+            .parent()
+            .ok_or_else(|| AppError::new(ErrorCode::DaemonError, "preset dir has no parent"))?;
+        let staged =
+            stage_remote_preset(&client, &remote.spec, parent, Some(&local_name), force).await?;
         let summary = staged.summary.clone();
         let details = json!({
             "updated": false,
@@ -930,7 +947,10 @@ fn handle_preset_remove_with_tty(
             let root = project_presets_dir.ok_or_else(|| {
                 AppError::new(
                     ErrorCode::PresetNotFound,
-                    format!("no project presets directory found for {:?}", valid.as_str()),
+                    format!(
+                        "no project presets directory found for {:?}",
+                        valid.as_str()
+                    ),
                 )
             })?;
             let cand = root.join(valid.as_str());
@@ -1044,11 +1064,8 @@ async fn handle_preset_report(
         .ok()
         .and_then(|(dir, _)| read_source_provenance(&dir).ok().flatten());
     let installed_rev = local_prov.as_ref().map(|p| p.rev.as_str());
-    let effective_reg = registry.or_else(|| {
-        local_prov
-            .as_ref()
-            .and_then(|p| p.registry_url.as_deref())
-    });
+    let effective_reg =
+        registry.or_else(|| local_prov.as_ref().and_then(|p| p.registry_url.as_deref()));
 
     let client = RegistryClient::new(effective_reg, registry_timeout_ms, github_token_env())?;
     let resp = submit_report(
@@ -1347,10 +1364,8 @@ mod tests {
 
     impl TempDir {
         fn new(label: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "mb-cli-preset-{label}-{}",
-                Uuid::new_v4().simple()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("mb-cli-preset-{label}-{}", Uuid::new_v4().simple()));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -1404,9 +1419,13 @@ mod tests {
             handle_preset_validate(Some("demo-site"), Some(&project_presets), &home).unwrap();
         assert_eq!(val_ok["valid"], true);
 
-        let guide_data =
-            handle_preset_guide("demo-site", Some(&project_presets), &home).unwrap();
-        assert!(guide_data["content"].as_str().unwrap().contains("demo-site"));
+        let guide_data = handle_preset_guide("demo-site", Some(&project_presets), &home).unwrap();
+        assert!(
+            guide_data["content"]
+                .as_str()
+                .unwrap()
+                .contains("demo-site")
+        );
         assert_eq!(guide_data["stale"], false);
 
         let s1 = SessionId::parse("s1").unwrap();
@@ -1490,18 +1509,9 @@ mod tests {
             )
         );
 
-        let conflict = handle_preset_init(
-            "demo",
-            None,
-            true,
-            true,
-            false,
-            false,
-            None,
-            &cwd,
-            &home,
-        )
-        .unwrap_err();
+        let conflict =
+            handle_preset_init("demo", None, true, true, false, false, None, &cwd, &home)
+                .unwrap_err();
         assert_eq!(conflict.code, ErrorCode::InvalidArgs);
         assert_eq!(conflict.exit_code(), 2);
 
@@ -1543,11 +1553,13 @@ mod tests {
             Err(err) => err,
         };
         assert_eq!(explore_err.code, ErrorCode::DaemonError);
-        assert!(explore_err
-            .hint
-            .as_deref()
-            .unwrap_or("")
-            .contains("manual-browser --explore open <url>"));
+        assert!(
+            explore_err
+                .hint
+                .as_deref()
+                .unwrap_or("")
+                .contains("manual-browser --explore open <url>")
+        );
     }
 
     #[test]
@@ -1599,10 +1611,12 @@ mod tests {
         let presets = home.join("presets");
         fs::create_dir_all(&presets).unwrap();
 
-        let files = init_preset_dir_with_meta("old-site", Some("old.example.com"), &presets, false, true)
-            .unwrap();
+        let files =
+            init_preset_dir_with_meta("old-site", Some("old.example.com"), &presets, false, true)
+                .unwrap();
         let meta_path = files.meta_path.unwrap();
-        let old_date = CivilDate::from_days_since_epoch(CivilDate::today_utc().days_since_epoch() - 120);
+        let old_date =
+            CivilDate::from_days_since_epoch(CivilDate::today_utc().days_since_epoch() - 120);
         let old_meta = format!(
             "meta_version = 1\nversion = \"1.2.0\"\nmaintainers = [\"octocat\"]\nlicense = \"MIT\"\nlast_verified_at = \"{old_date}\"\n"
         );
@@ -1612,7 +1626,12 @@ mod tests {
         let item = &list_data["presets"][0];
         assert_eq!(item["version"], "1.2.0");
         assert_eq!(item["stale"], true);
-        assert!(item["stale_warning"].as_str().unwrap().contains("120 days ago"));
+        assert!(
+            item["stale_warning"]
+                .as_str()
+                .unwrap()
+                .contains("120 days ago")
+        );
 
         let show_data = handle_preset_show_local("old-site", None, &home).unwrap();
         assert_eq!(show_data["stale"], true);
@@ -1628,16 +1647,25 @@ mod tests {
         fs::create_dir_all(home.join("presets")).unwrap();
         fs::create_dir_all(&proj).unwrap();
 
-        init_preset_dir_with_meta("dup", Some("dup.example.com"), &home.join("presets"), false, false).unwrap();
+        init_preset_dir_with_meta(
+            "dup",
+            Some("dup.example.com"),
+            &home.join("presets"),
+            false,
+            false,
+        )
+        .unwrap();
         init_preset_dir_with_meta("dup", Some("dup.example.com"), &proj, false, false).unwrap();
 
-        let err = handle_preset_remove_with_tty("dup", false, false, false, false, Some(&proj), &home)
-            .unwrap_err();
+        let err =
+            handle_preset_remove_with_tty("dup", false, false, false, false, Some(&proj), &home)
+                .unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgs);
         assert_eq!(err.details.unwrap()["confirmation_required"], true);
 
-        let ok = handle_preset_remove_with_tty("dup", false, false, true, false, Some(&proj), &home)
-            .unwrap();
+        let ok =
+            handle_preset_remove_with_tty("dup", false, false, true, false, Some(&proj), &home)
+                .unwrap();
         assert_eq!(ok["removed"], true);
         assert_eq!(ok["source"], "project");
         assert_eq!(ok["user_copy_remains"], true);
@@ -1651,7 +1679,8 @@ mod tests {
             fs::create_dir_all(&link_target).unwrap();
             let link_path = home.join("presets/sym");
             std::os::unix::fs::symlink(&link_target, &link_path).unwrap();
-            let sym_err = handle_preset_remove("sym", false, true, true, Some(&proj), &home).unwrap_err();
+            let sym_err =
+                handle_preset_remove("sym", false, true, true, Some(&proj), &home).unwrap_err();
             assert_eq!(sym_err.code, ErrorCode::PresetInvalid);
             assert!(link_target.exists(), "must never delete symlink target");
         }

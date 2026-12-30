@@ -20,8 +20,8 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir()
-            .join(format!("mb-reg-mock-{label}-{}", Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("mb-reg-mock-{label}-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -59,7 +59,10 @@ impl MockResponse {
         Self {
             status,
             reason: if status < 300 { "OK" } else { "ERR" },
-            headers: vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())],
+            headers: vec![(
+                "Content-Type".to_string(),
+                "text/plain; charset=utf-8".to_string(),
+            )],
             body: body.into(),
         }
     }
@@ -131,9 +134,10 @@ impl MockHttpServer {
                         };
                         buf.extend_from_slice(&chunk[..n]);
                     }
-                    let body =
-                        String::from_utf8_lossy(&buf[header_end..buf.len().min(header_end + content_len)])
-                            .to_string();
+                    let body = String::from_utf8_lossy(
+                        &buf[header_end..buf.len().min(header_end + content_len)],
+                    )
+                    .to_string();
 
                     let key_with_method = format!("{method} {target}");
                     let path_only = target.split('?').next().unwrap_or(&target).to_string();
@@ -141,9 +145,12 @@ impl MockHttpServer {
 
                     let resp = {
                         let mut guard = st.lock().unwrap();
-                        guard
-                            .requests
-                            .push((method, target, header_str.to_ascii_lowercase(), body));
+                        guard.requests.push((
+                            method,
+                            target,
+                            header_str.to_ascii_lowercase(),
+                            body,
+                        ));
                         guard
                             .routes
                             .get(&key_with_method)
@@ -361,19 +368,38 @@ async fn test_install_rejects_sha256_mismatch_and_extra_file() {
     let client = RegistryClient::new(Some(&server.base_url), 5_000, None).unwrap();
     let tmp = TempDir::new("bad");
 
-    let err1 = match stage_remote_preset(&client, &parse_install_spec("badsha").unwrap(), tmp.path(), None, false).await {
+    let err1 = match stage_remote_preset(
+        &client,
+        &parse_install_spec("badsha").unwrap(),
+        tmp.path(),
+        None,
+        false,
+    )
+    .await
+    {
         Ok(_) => panic!("expected SHA-256 mismatch error"),
         Err(e) => e,
     };
     assert_eq!(err1.code, ErrorCode::RegistryError);
     assert!(err1.message.contains("SHA-256"));
 
-    let err2 = match stage_remote_preset(&client, &parse_install_spec("extra").unwrap(), tmp.path(), None, false).await {
+    let err2 = match stage_remote_preset(
+        &client,
+        &parse_install_spec("extra").unwrap(),
+        tmp.path(),
+        None,
+        false,
+    )
+    .await
+    {
         Ok(_) => panic!("expected disallowed file error"),
         Err(e) => e,
     };
     assert_eq!(err2.code, ErrorCode::RegistryError);
-    assert!(fs::read_dir(tmp.path()).unwrap().next().is_none(), "no staging leftovers");
+    assert!(
+        fs::read_dir(tmp.path()).unwrap().next().is_none(),
+        "no staging leftovers"
+    );
 }
 
 #[tokio::test]
@@ -436,7 +462,15 @@ async fn test_install_prompt_injection_decision_2b_and_mismatched_as() {
     let tmp = TempDir::new("d2b");
 
     // curl|sh hard-blocked even with force=true
-    let err = match stage_remote_preset(&client, &parse_install_spec("shell-evil").unwrap(), tmp.path(), None, true).await {
+    let err = match stage_remote_preset(
+        &client,
+        &parse_install_spec("shell-evil").unwrap(),
+        tmp.path(),
+        None,
+        true,
+    )
+    .await
+    {
         Ok(_) => panic!("expected curl|sh hard block"),
         Err(e) => e,
     };
@@ -462,7 +496,8 @@ async fn test_install_prompt_injection_decision_2b_and_mismatched_as() {
         Some("renamed-app"),
         false,
     )
-    .await {
+    .await
+    {
         Ok(_) => panic!("expected mismatched --as rejection"),
         Err(e) => e,
     };
@@ -559,15 +594,32 @@ async fn test_redirect_policy_blocks_cross_origin_and_report_guards() {
     let client = RegistryClient::new(Some(&server.base_url), 5_000, None).unwrap();
 
     // Cross-origin redirect must be blocked.
-    assert!(search_presets(&client, &SearchQuery::default()).await.is_err());
+    assert!(
+        search_presets(&client, &SearchQuery::default())
+            .await
+            .is_err()
+    );
 
     // Missing token fails before sending any request.
     let before = server.state.lock().unwrap().requests.len();
-    let no_tok = submit_report(&client, "demo", "broken", Some("selector_changed"), Some("Moved"), None, Some("abc"))
-        .await
-        .unwrap_err();
+    let no_tok = submit_report(
+        &client,
+        "demo",
+        "broken",
+        Some("selector_changed"),
+        Some("Moved"),
+        None,
+        Some("abc"),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(no_tok.code, ErrorCode::RegistryError);
-    assert!(no_tok.details.unwrap()["report_url"].as_str().unwrap().ends_with("/p/demo#report"));
+    assert!(
+        no_tok.details.unwrap()["report_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/p/demo#report")
+    );
     assert_eq!(server.state.lock().unwrap().requests.len(), before);
 
     // Secret note blocked locally.
