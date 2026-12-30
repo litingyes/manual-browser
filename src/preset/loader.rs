@@ -159,16 +159,36 @@ pub enum AutoMatchResult {
     },
 }
 
-/// Walks upward from `cwd` to locate `<repo>/.manual-browser/presets`, excluding `home.join("presets")`.
+/// Walks upward from `cwd` to locate `<repo>/.manual-browser/presets`, excluding both
+/// `home.join("presets")` and the OS user's default `~/.manual-browser/presets`.
 pub fn find_project_presets_dir(cwd: &Path, home: &Path) -> Option<PathBuf> {
+    find_project_presets_dir_with_os_home(cwd, home, dirs::home_dir().as_deref())
+}
+
+fn find_project_presets_dir_with_os_home(
+    cwd: &Path,
+    home: &Path,
+    os_home: Option<&Path>,
+) -> Option<PathBuf> {
     let user_presets_root = home.join("presets");
+    let default_user_presets_root = os_home.map(|dir| dir.join(".manual-browser").join("presets"));
     let start = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
 
     for ancestor in start.ancestors() {
         let candidate = ancestor.join(".manual-browser").join("presets");
-        if candidate.is_dir() && !paths_refer_to_same_dir(&candidate, &user_presets_root) {
-            return Some(candidate);
+        if !candidate.is_dir() {
+            continue;
         }
+        if paths_refer_to_same_dir(&candidate, &user_presets_root) {
+            continue;
+        }
+        if default_user_presets_root
+            .as_deref()
+            .is_some_and(|default_root| paths_refer_to_same_dir(&candidate, default_root))
+        {
+            continue;
+        }
+        return Some(candidate);
     }
 
     None
@@ -511,6 +531,45 @@ domains = [{domains_toml}]
         fs::create_dir_all(&home_sub).unwrap();
         let found_in_home = find_project_presets_dir(&home_sub, &mb_home);
         assert_eq!(found_in_home, None);
+    }
+
+    #[test]
+    fn test_find_project_presets_dir_excludes_os_home_when_manual_browser_home_overridden() {
+        let tmp = TempDir::new("walk-up-os-home");
+        let fake_os_home = tmp.path().join("os_home");
+        let os_user_presets = fake_os_home.join(".manual-browser").join("presets");
+        let custom_home = tmp.path().join("custom_mb_home");
+        let custom_user_presets = custom_home.join("presets");
+        let repo_dir = fake_os_home.join("work").join("repo");
+        let nested_no_project = repo_dir.join("sub");
+        fs::create_dir_all(&os_user_presets).unwrap();
+        fs::create_dir_all(&custom_user_presets).unwrap();
+        fs::create_dir_all(&nested_no_project).unwrap();
+
+        let found_none = find_project_presets_dir_with_os_home(
+            &nested_no_project,
+            &custom_home,
+            Some(&fake_os_home),
+        );
+        assert_eq!(found_none, None);
+
+        let repo_presets = repo_dir.join(".manual-browser").join("presets");
+        fs::create_dir_all(&repo_presets).unwrap();
+        let found_repo = find_project_presets_dir_with_os_home(
+            &nested_no_project,
+            &custom_home,
+            Some(&fake_os_home),
+        );
+        assert_eq!(found_repo, Some(repo_presets));
+
+        let alt_root = tmp.path().join("alt");
+        let alt_home = alt_root.join(".manual-browser");
+        let alt_sub = alt_root.join("sub");
+        fs::create_dir_all(alt_home.join("presets")).unwrap();
+        fs::create_dir_all(&alt_sub).unwrap();
+        let found_alt =
+            find_project_presets_dir_with_os_home(&alt_sub, &alt_home, Some(&fake_os_home));
+        assert_eq!(found_alt, None);
     }
 
     #[test]

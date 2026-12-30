@@ -361,3 +361,117 @@ fn test_preset_cli_subcommands_no_spawn() {
         "new preset subcommands must never spawn daemon/session directory"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_preset_list_with_custom_manual_browser_home_ignores_os_home_presets() {
+    fn write_test_preset(root: &std::path::Path, name: &str, domain: &str) {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("preset.toml"),
+            format!(
+                "schema_version = 1\nname = {name:?}\ndescription = \"test preset\"\ndomains = [{domain:?}]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("guide.md"), format!("# {name}\n")).unwrap();
+    }
+
+    let sandbox = TempHome::new("customhome");
+    let fake_os_home = sandbox.0.join("os_home");
+    let os_presets = fake_os_home.join(".manual-browser").join("presets");
+    let custom_mb_home = sandbox.0.join("custom_mb_home");
+    let custom_presets = custom_mb_home.join("presets");
+    let repo_dir = fake_os_home.join("work").join("repo");
+    let nested_dir = repo_dir.join("sub");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+
+    write_test_preset(&os_presets, "os-global-only", "os.example.com");
+    write_test_preset(&custom_presets, "custom-only", "custom.example.com");
+
+    // 1. No project-local presets under repo_dir: ~/.manual-browser/presets must NOT be treated
+    //    as project_presets_dir when MANUAL_BROWSER_HOME points elsewhere.
+    let out_no_proj = Command::new(env!("CARGO_BIN_EXE_manual-browser"))
+        .current_dir(&repo_dir)
+        .env("HOME", &fake_os_home)
+        .env("MANUAL_BROWSER_HOME", &custom_mb_home)
+        .args(["--json", "preset", "list"])
+        .output()
+        .expect("failed to run manual-browser binary");
+    assert!(
+        out_no_proj.status.success(),
+        "preset list failed: stderr={}",
+        String::from_utf8_lossy(&out_no_proj.stderr)
+    );
+    let val_no_proj: Value = serde_json::from_slice(&out_no_proj.stdout).unwrap();
+    assert_eq!(val_no_proj["ok"], true);
+    assert!(
+        val_no_proj["data"]["project_presets_dir"].is_null(),
+        "expected null project_presets_dir, got {}",
+        val_no_proj["data"]["project_presets_dir"]
+    );
+    assert_eq!(
+        val_no_proj["data"]["user_presets_dir"].as_str(),
+        Some(custom_presets.display().to_string().as_str())
+    );
+    let presets = val_no_proj["data"]["presets"].as_array().unwrap();
+    let custom_entry = presets
+        .iter()
+        .find(|p| p["name"] == "custom-only")
+        .expect("preset list must include custom-only");
+    assert_eq!(custom_entry["source"], "user");
+    assert_eq!(custom_entry["valid"], true);
+    assert!(
+        presets.iter().all(|p| p["name"] != "os-global-only"),
+        "os-global-only must not appear in preset list: {presets:?}"
+    );
+
+    // 2. With a genuine project preset under repo_dir/.manual-browser/presets, running from
+    //    repo_dir/sub must discover it while still ignoring ~/.manual-browser/presets.
+    let repo_presets = repo_dir.join(".manual-browser").join("presets");
+    write_test_preset(&repo_presets, "project-only", "project.example.com");
+
+    let out_with_proj = Command::new(env!("CARGO_BIN_EXE_manual-browser"))
+        .current_dir(&nested_dir)
+        .env("HOME", &fake_os_home)
+        .env("MANUAL_BROWSER_HOME", &custom_mb_home)
+        .args(["--json", "preset", "list"])
+        .output()
+        .expect("failed to run manual-browser binary");
+    assert!(
+        out_with_proj.status.success(),
+        "preset list failed: stderr={}",
+        String::from_utf8_lossy(&out_with_proj.stderr)
+    );
+    let val_with_proj: Value = serde_json::from_slice(&out_with_proj.stdout).unwrap();
+    assert_eq!(val_with_proj["ok"], true);
+    let reported_proj = PathBuf::from(
+        val_with_proj["data"]["project_presets_dir"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(
+        reported_proj.ends_with("repo/.manual-browser/presets"),
+        "expected project_presets_dir ending with repo/.manual-browser/presets, got {reported_proj:?}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(&reported_proj).unwrap(),
+        std::fs::canonicalize(&repo_presets).unwrap()
+    );
+    let presets = val_with_proj["data"]["presets"].as_array().unwrap();
+    let project_entry = presets
+        .iter()
+        .find(|p| p["name"] == "project-only")
+        .expect("preset list must include project-only");
+    assert_eq!(project_entry["source"], "project");
+    let custom_entry = presets
+        .iter()
+        .find(|p| p["name"] == "custom-only")
+        .expect("preset list must include custom-only");
+    assert_eq!(custom_entry["source"], "user");
+    assert!(
+        presets.iter().all(|p| p["name"] != "os-global-only"),
+        "os-global-only must still not appear in preset list: {presets:?}"
+    );
+}

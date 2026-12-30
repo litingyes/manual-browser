@@ -34,7 +34,7 @@ Shareable presets include `meta.toml` (`meta_version = 1`, `deny_unknown_fields`
 
 `manual-browser` discovers presets from two roots:
 
-1. **Project root:** `<repo>/.manual-browser/presets/<name>/` (walks upward from the current working directory, excluding `$MANUAL_BROWSER_HOME/presets`)
+1. **Project root:** `<repo>/.manual-browser/presets/<name>/` (walks upward from the current working directory, excluding `$MANUAL_BROWSER_HOME/presets` and `~/.manual-browser/presets`)
 2. **User root:** `$MANUAL_BROWSER_HOME/presets/<name>/` (defaults to `~/.manual-browser/presets/<name>/`)
 
 ### Precedence Rules

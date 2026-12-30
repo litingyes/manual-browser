@@ -34,7 +34,7 @@ description: 声明式站点预设（preset.toml + guide.md）、发现优先级
 
 `manual-browser` 会从两个根目录发现站点预设：
 
-1. **项目级目录：** `<repo>/.manual-browser/presets/<name>/`（从当前工作目录向上查找，自动排除 `$MANUAL_BROWSER_HOME/presets`）
+1. **项目级目录：** `<repo>/.manual-browser/presets/<name>/`（从当前工作目录向上查找，自动排除 `$MANUAL_BROWSER_HOME/presets` 与 `~/.manual-browser/presets`）
 2. **用户级目录：** `$MANUAL_BROWSER_HOME/presets/<name>/`（默认为 `~/.manual-browser/presets/<name>/`）
 
 ### 优先级规则
