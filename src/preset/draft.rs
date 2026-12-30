@@ -9,6 +9,7 @@ use crate::preset::explore::{
     summarize_journal, ExploreSummary, InteractionSummary, MAX_EXPLORE_TEXT_CHARS,
 };
 use crate::preset::matcher::{normalize_host_pattern, normalize_url_glob};
+use crate::preset::meta::{CivilDate, META_FILE_NAME, PLACEHOLDER_MAINTAINER, validate_meta_toml};
 use crate::preset::schema::{validate_preset_toml, PresetName};
 
 const DEFAULT_HANDOFF_URLS: &[&str] = &[
@@ -110,6 +111,7 @@ pub struct CreatedPresetFiles {
     pub dir: PathBuf,
     pub toml_path: PathBuf,
     pub guide_path: PathBuf,
+    pub meta_path: Option<PathBuf>,
 }
 
 /// Initializes a new starter site preset directory containing `preset.toml` and `guide.md`.
@@ -119,18 +121,30 @@ pub fn init_preset_dir(
     presets_root: &Path,
     force: bool,
 ) -> Result<CreatedPresetFiles, AppError> {
+    init_preset_dir_with_meta(name, domain, presets_root, force, false)
+}
+
+/// Initializes a new starter site preset directory with optional `meta.toml`.
+pub fn init_preset_dir_with_meta(
+    name: &str,
+    domain: Option<&str>,
+    presets_root: &Path,
+    force: bool,
+    with_meta: bool,
+) -> Result<CreatedPresetFiles, AppError> {
     let preset_name = PresetName::parse(name)?;
     let target_domain = match domain {
         Some(raw) => normalize_host_pattern(raw)?,
         None => "example.com".to_string(),
     };
 
-    let files = prepare_target_dir(presets_root, preset_name.as_str(), force)?;
+    let files = prepare_target_dir(presets_root, preset_name.as_str(), force, with_meta)?;
     let toml_content = render_init_toml(preset_name.as_str(), &target_domain);
     let guide_content = render_init_guide(preset_name.as_str(), &target_domain);
+    let meta_content = with_meta.then(|| render_starter_meta(CivilDate::today_utc()));
 
     validate_generated_toml(&toml_content, preset_name.as_str())?;
-    write_preset_files(&files, &toml_content, &guide_content)?;
+    write_preset_files(&files, &toml_content, &guide_content, meta_content.as_deref())?;
     Ok(files)
 }
 
@@ -141,8 +155,19 @@ pub fn synthesize_draft_from_journal(
     presets_root: &Path,
     force: bool,
 ) -> Result<(CreatedPresetFiles, ExploreSummary), AppError> {
+    synthesize_draft_from_journal_with_meta(name, journal_path, presets_root, force, false)
+}
+
+/// Synthesizes a starter preset from a sanitized exploration journal with optional `meta.toml`.
+pub fn synthesize_draft_from_journal_with_meta(
+    name: &str,
+    journal_path: &Path,
+    presets_root: &Path,
+    force: bool,
+    with_meta: bool,
+) -> Result<(CreatedPresetFiles, ExploreSummary), AppError> {
     let preset_name = PresetName::parse(name)?;
-    let files = prepare_target_dir(presets_root, preset_name.as_str(), force)?;
+    let files = prepare_target_dir(presets_root, preset_name.as_str(), force, with_meta)?;
 
     let events = read_explore_journal(journal_path)?;
     if events.is_empty() {
@@ -156,9 +181,10 @@ pub fn synthesize_draft_from_journal(
     let summary = summarize_journal(&events);
     let toml_content = render_draft_toml(preset_name.as_str(), &summary);
     let guide_content = render_draft_guide(preset_name.as_str(), &summary);
+    let meta_content = with_meta.then(|| render_starter_meta(CivilDate::today_utc()));
 
     validate_generated_toml(&toml_content, preset_name.as_str())?;
-    write_preset_files(&files, &toml_content, &guide_content)?;
+    write_preset_files(&files, &toml_content, &guide_content, meta_content.as_deref())?;
     Ok((files, summary))
 }
 
@@ -166,10 +192,12 @@ fn prepare_target_dir(
     presets_root: &Path,
     preset_name: &str,
     force: bool,
+    with_meta: bool,
 ) -> Result<CreatedPresetFiles, AppError> {
     let dir = presets_root.join(preset_name);
     let toml_path = dir.join("preset.toml");
     let guide_path = dir.join("guide.md");
+    let meta_path = with_meta.then(|| dir.join(META_FILE_NAME));
 
     if dir.exists() && !force {
         return Err(AppError::new(
@@ -183,6 +211,7 @@ fn prepare_target_dir(
         dir,
         toml_path,
         guide_path,
+        meta_path,
     })
 }
 
@@ -201,10 +230,17 @@ fn validate_generated_toml(toml_content: &str, preset_name: &str) -> Result<(), 
     Ok(())
 }
 
+fn render_starter_meta(today: CivilDate) -> String {
+    format!(
+        "meta_version = 1\nversion = \"0.1.0\"\nmaintainers = [\"{PLACEHOLDER_MAINTAINER}\"]\nlicense = \"MIT\"\ntags = []\nlast_verified_at = \"{today}\"\n"
+    )
+}
+
 fn write_preset_files(
     files: &CreatedPresetFiles,
     toml_content: &str,
     guide_content: &str,
+    meta_content: Option<&str>,
 ) -> Result<(), AppError> {
     fs::create_dir_all(&files.dir).map_err(|err| {
         AppError::new(
@@ -227,6 +263,21 @@ fn write_preset_files(
             format!("failed to write {}: {err}", files.guide_path.display()),
         )
     })?;
+    if let (Some(meta_path), Some(meta_toml)) = (&files.meta_path, meta_content) {
+        let (_, report) = validate_meta_toml(meta_toml, CivilDate::today_utc());
+        if !report.valid {
+            return Err(AppError::new(
+                ErrorCode::PresetInvalid,
+                format!("generated meta.toml failed validation: {}", report.errors.join("; ")),
+            ));
+        }
+        fs::write(meta_path, meta_toml).map_err(|err| {
+            AppError::new(
+                ErrorCode::DaemonError,
+                format!("failed to write {}: {err}", meta_path.display()),
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -387,13 +438,15 @@ fn render_init_toml(preset_name: &str, domain: &str) -> String {
 fn render_init_guide(preset_name: &str, domain: &str) -> String {
     format!(
         "# {preset_name} Site Guide\n\n\
-         ## Observed Entrypoints & Domains\n\
+         ## Entrypoints & Routes\n\
          - Primary domain: `{domain}`\n\n\
-         ## Core Workflows (TODO)\n\
+         ## Core Workflows\n\
          - Document main user flows, forms, and expected page transitions.\n\n\
-         ## Key Actions & Wait Signals\n\
-         - Document heavy or rate-limited actions and reliable `wait --text` signals.\n\n\
-         ## Handoff & Recovery Notes\n\
+         ## Interactive Landmarks & Pitfalls\n\
+         - Record key buttons, dialogs, and easy-to-confuse controls observed with `snapshot -i`.\n\n\
+         ## Reliable Wait Signals\n\
+         - Document stable `wait --text` signals confirming page loads or async completions.\n\n\
+         ## Handoff & Safety Boundaries\n\
          - Pause immediately for human handoff on login, 2FA, billing, or CAPTCHA gates, then run `manual-browser preset resume`.\n"
     )
 }
@@ -651,6 +704,51 @@ fn render_draft_toml(preset_name: &str, summary: &ExploreSummary) -> String {
         }
     }
 
+    // Emit commented templates for destructive labels observed solely in `Capture` landmarks.
+    let mut capture_destructive = Vec::new();
+    let mut seen_cap_dest: HashSet<(String, String)> = HashSet::new();
+    for route_lm in &summary.route_landmarks {
+        for lm in &route_lm.landmarks {
+            let label = sanitize_short_text(&lm.name, MAX_EXPLORE_TEXT_CHARS);
+            let role = sanitize_short_text(&lm.role, MAX_EXPLORE_TEXT_CHARS).to_ascii_lowercase();
+            let key = (Some(role.clone()), label.to_ascii_lowercase());
+            if is_destructive_label(&label)
+                && !seen_destructive.contains(&key)
+                && seen_cap_dest.insert((role.clone(), label.to_ascii_lowercase()))
+            {
+                capture_destructive.push((role, label));
+            }
+        }
+    }
+    if !capture_destructive.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "# Commented handoff templates for destructive landmarks observed during capture:"
+        );
+        for (idx, (role, label)) in capture_destructive.iter().enumerate() {
+            let rule_id = slugify_rule_id("capture-handoff", label, idx + 1, &mut used_ids);
+            let name_regex = format!("(?i){}", regex::escape(label));
+            let _ = writeln!(out, "# [[action_rules]]");
+            let _ = writeln!(out, "# id = {}", toml_quote(&rule_id));
+            let _ = writeln!(out, "# commands = [\"click\", \"dblclick\"]");
+            if !role.is_empty() && role != "element" {
+                let _ = writeln!(
+                    out,
+                    "# match_role = {}",
+                    toml_string_array(std::slice::from_ref(role))
+                );
+            }
+            let _ = writeln!(out, "# match_name_regex = {}", toml_quote(&name_regex));
+            let _ = writeln!(out, "# mode = \"handoff\"");
+            let _ = writeln!(
+                out,
+                "# message = {}",
+                toml_quote(&format!("Confirm {} manually in Chrome.", label))
+            );
+        }
+    }
+
     out
 }
 
@@ -673,7 +771,7 @@ fn render_draft_guide(preset_name: &str, summary: &ExploreSummary) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# {preset_name} Site Guide");
     let _ = writeln!(out);
-    let _ = writeln!(out, "## Observed Entrypoints & Domains");
+    let _ = writeln!(out, "## Entrypoints & Routes");
 
     if summary.hosts.is_empty() {
         let _ = writeln!(out, "- (No HTTP(S) hosts observed)");
@@ -685,17 +783,12 @@ fn render_draft_guide(preset_name: &str, summary: &ExploreSummary) -> String {
             } else {
                 ""
             };
-            let _ = writeln!(
-                out,
-                "- `{clean_host}`{tag} ({} events)",
-                host.count
-            );
+            let _ = writeln!(out, "- `{clean_host}`{tag} ({} events)", host.count);
         }
     }
 
     if !summary.routes.is_empty() {
         let _ = writeln!(out);
-        let _ = writeln!(out, "### Observed Routes");
         for route in &summary.routes {
             let host = sanitize_comment_text(&sanitize_host(&route.host));
             let path = sanitize_comment_text(&redact_path_string(&route.path_pattern));
@@ -720,21 +813,52 @@ fn render_draft_guide(preset_name: &str, summary: &ExploreSummary) -> String {
     }
 
     let _ = writeln!(out);
-    let _ = writeln!(out, "## Core Workflows (TODO)");
-    let _ = writeln!(
-        out,
-        "- Document the primary end-to-end workflows and where to inspect refs with `snapshot -i`."
-    );
-    if let Some(median) = summary.median_write_interval_ms {
+    let _ = writeln!(out, "## Core Workflows");
+    if summary.steps.is_empty() {
         let _ = writeln!(
             out,
-            "- Observed median inter-write interval during exploration: {median} ms."
+            "- Navigate to the primary route, inspect refs with `snapshot -i`, and record verified steps."
         );
+    } else {
+        for (idx, step) in summary.steps.iter().enumerate() {
+            let host = sanitize_comment_text(&sanitize_host(&step.host));
+            let path = sanitize_comment_text(&redact_path_string(&step.path_pattern));
+            let summary_text = sanitize_comment_text(&step.summary);
+            let mut line = format!("{}. `{summary_text}` on `{host}{path}`", idx + 1);
+            if let Some(after) = step.after_route.as_deref() {
+                line.push_str(&format!(" -> `{}`", sanitize_comment_text(after)));
+            }
+            if !step.delta_added.is_empty() {
+                let added: Vec<String> = step
+                    .delta_added
+                    .iter()
+                    .take(4)
+                    .map(|d| sanitize_comment_text(d))
+                    .collect();
+                line.push_str(&format!(" (+ {})", added.join(", ")));
+            }
+            let _ = writeln!(out, "{line}");
+        }
     }
 
     let _ = writeln!(out);
-    let _ = writeln!(out, "## Key Actions & Wait Signals");
-    if summary.interactions.is_empty() {
+    let _ = writeln!(out, "## Interactive Landmarks & Pitfalls");
+    if !summary.route_landmarks.is_empty() {
+        for route_lm in &summary.route_landmarks {
+            let host = sanitize_comment_text(&sanitize_host(&route_lm.host));
+            let path = sanitize_comment_text(&redact_path_string(&route_lm.path_pattern));
+            let _ = writeln!(out, "- Route `{host}{path}`:");
+            for lm in route_lm.landmarks.iter().take(12) {
+                let _ = writeln!(
+                    out,
+                    "  - `{}` `{}`",
+                    sanitize_comment_text(&lm.role),
+                    sanitize_comment_text(&lm.name)
+                );
+            }
+        }
+    }
+    if summary.interactions.is_empty() && summary.route_landmarks.is_empty() {
         let _ = writeln!(out, "- (No UI interactions recorded yet)");
     } else {
         for item in &summary.interactions {
@@ -765,20 +889,49 @@ fn render_draft_guide(preset_name: &str, summary: &ExploreSummary) -> String {
             );
         }
     }
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Reliable Wait Signals");
+    if summary.wait_signals.is_empty() {
+        let _ = writeln!(
+            out,
+            "- Record verified `wait --text` signals here after observing transitions."
+        );
+    } else {
+        for ws in &summary.wait_signals {
+            let host = sanitize_comment_text(&sanitize_host(&ws.host));
+            let path = sanitize_comment_text(&redact_path_string(&ws.path_pattern));
+            let text = sanitize_comment_text(&ws.wait_text);
+            let status = if ws.timeout_count == 0 {
+                "reliable"
+            } else {
+                "mixed"
+            };
+            let _ = writeln!(
+                out,
+                "- `wait --text {text:?}` on `{host}{path}` — {status} (matched {}x, timeout {}x)",
+                ws.matched_count, ws.timeout_count
+            );
+        }
+    }
+    if let Some(median) = summary.median_write_interval_ms {
+        let _ = writeln!(
+            out,
+            "- Observed median inter-write interval during exploration: {median} ms."
+        );
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Handoff & Safety Boundaries");
     if !summary.signals.is_empty() {
-        let _ = writeln!(out);
-        let _ = writeln!(out, "### Observed Signals");
         for signal in &summary.signals {
             let _ = writeln!(
                 out,
-                "- {}",
+                "- Observed signal: {}",
                 sanitize_short_text(signal, MAX_EXPLORE_TEXT_CHARS)
             );
         }
     }
-
-    let _ = writeln!(out);
-    let _ = writeln!(out, "## Handoff & Recovery Notes");
     let _ = writeln!(
         out,
         "- Login, billing, 2FA, and CAPTCHA pages trigger `handoff_required`; let the user finish them in Chrome before calling `manual-browser preset resume`."
@@ -879,11 +1032,14 @@ mod tests {
         recorder
             .record(ExploreEvent::Nav {
                 ts_ms: 1_000,
+                seq: None,
                 command: "open".to_string(),
                 host: auth_host,
                 path_pattern: auth_path,
                 title: Some("Sign in - Google Accounts".to_string()),
                 interval_ms: None,
+                delta_added: Vec::new(),
+                delta_removed: Vec::new(),
             })
             .unwrap();
 
@@ -894,11 +1050,14 @@ mod tests {
             recorder
                 .record(ExploreEvent::Nav {
                     ts_ms: 2_000 + i * 500,
+                    seq: None,
                     command: "open".to_string(),
                     host: flow_host.clone(),
                     path_pattern: flow_path.clone(),
                     title: Some("Google Flow - Create".to_string()),
                     interval_ms: Some(1_200),
+                    delta_added: Vec::new(),
+                    delta_removed: Vec::new(),
                 })
                 .unwrap();
         }
@@ -906,48 +1065,64 @@ mod tests {
         recorder
             .record(ExploreEvent::Interaction {
                 ts_ms: 4_000,
+                seq: None,
                 command: "click".to_string(),
                 host: flow_host.clone(),
                 path_pattern: flow_path.clone(),
+                after_host: None,
+                after_path_pattern: None,
                 role: Some("button".to_string()),
                 name: Some("Generate".to_string()),
                 input_type: None,
                 key: None,
                 interval_ms: Some(1_500),
+                delta_added: Vec::new(),
+                delta_removed: Vec::new(),
             })
             .unwrap();
 
         recorder
             .record(ExploreEvent::Interaction {
                 ts_ms: 6_500,
+                seq: None,
                 command: "click".to_string(),
                 host: flow_host.clone(),
                 path_pattern: flow_path.clone(),
+                after_host: None,
+                after_path_pattern: None,
                 role: Some("button".to_string()),
                 name: Some("Delete project".to_string()),
                 input_type: None,
                 key: None,
                 interval_ms: Some(2_500),
+                delta_added: Vec::new(),
+                delta_removed: Vec::new(),
             })
             .unwrap();
 
         recorder
             .record(ExploreEvent::Interaction {
                 ts_ms: 8_000,
+                seq: None,
                 command: "click".to_string(),
                 host: flow_host.clone(),
                 path_pattern: flow_path.clone(),
+                after_host: None,
+                after_path_pattern: None,
                 role: Some("button".to_string()),
                 name: Some("Add clip (beta) [v2]+?".to_string()),
                 input_type: None,
                 key: None,
                 interval_ms: Some(1_500),
+                delta_added: Vec::new(),
+                delta_removed: Vec::new(),
             })
             .unwrap();
 
         recorder
             .record(ExploreEvent::SnapshotSummary {
                 ts_ms: 8_500,
+                seq: None,
                 host: flow_host,
                 path_pattern: flow_path,
                 title: Some("Google Flow - Create".to_string()),
@@ -1048,26 +1223,36 @@ mod tests {
         let mut rec = ExploreRecorder::new(&home, &session, true).unwrap();
         rec.record(ExploreEvent::Interaction {
             ts_ms: 1_000,
+            seq: None,
             command: "click".to_string(),
             host: "app.example.com".to_string(),
             path_pattern: "/billing/checkout".to_string(),
+            after_host: None,
+            after_path_pattern: None,
             role: Some("button".to_string()),
             name: Some("Remove \"item\" (beta) [1]+?\nnext".to_string()),
             input_type: None,
             key: None,
             interval_ms: Some(100),
+            delta_added: Vec::new(),
+            delta_removed: Vec::new(),
         })
         .unwrap();
         rec.record(ExploreEvent::Interaction {
             ts_ms: 2_000,
+            seq: None,
             command: "press".to_string(),
             host: "app.example.com".to_string(),
             path_pattern: "/billing/checkout".to_string(),
+            after_host: None,
+            after_path_pattern: None,
             role: Some("button".to_string()),
             name: Some("Purchase Plan".to_string()),
             input_type: None,
             key: Some("Enter".to_string()),
             interval_ms: Some(10_000),
+            delta_added: Vec::new(),
+            delta_removed: Vec::new(),
         })
         .unwrap();
 
@@ -1171,5 +1356,80 @@ mod tests {
             .any(|c| c.is_control() && c != '\n'));
         assert!(!guide_str.contains("\n## Injected Heading"));
         assert!(!guide_str.contains("\n[[action_rules]]"));
+    }
+
+    #[test]
+    fn test_init_and_draft_emit_five_standard_headings_and_optional_meta() {
+        let tmp = TempDir::new("five-sections");
+        let presets_root = tmp.path().join("presets");
+        let home = tmp.path().join("home");
+        let today = CivilDate::today_utc();
+
+        let created = init_preset_dir_with_meta(
+            "starter-app",
+            Some("app.example.com"),
+            &presets_root,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(created.meta_path.as_ref().unwrap().is_file());
+        let rep = crate::preset::verify::verify_preset_dir(&created.dir, "starter-app", true, today);
+        assert!(rep.valid, "init --with-meta should pass strict verify: {:?}", rep.errors);
+        assert!(rep.warnings.iter().any(|w| w.contains(PLACEHOLDER_MAINTAINER)));
+
+        let session = SessionId::parse("draft-v2").unwrap();
+        let mut rec = ExploreRecorder::new(&home, &session, true).unwrap();
+        rec.record(ExploreEvent::Capture {
+            ts_ms: 1_000,
+            seq: None,
+            host: "app.example.com".to_string(),
+            path_pattern: "/studio".to_string(),
+            title: Some("Studio".to_string()),
+            note: Some("Open danger modal".to_string()),
+            ref_count: 3,
+            landmarks: vec![crate::preset::explore::ExploreLandmark {
+                role: "button".to_string(),
+                name: "Delete workspace".to_string(),
+            }],
+            delta_added: vec!["dialog: Delete workspace".to_string()],
+            delta_removed: vec![],
+        })
+        .unwrap();
+        rec.record(ExploreEvent::Wait {
+            ts_ms: 2_000,
+            seq: None,
+            host: "app.example.com".to_string(),
+            path_pattern: "/studio".to_string(),
+            wait_text: Some("Saved".to_string()),
+            wait_ms: None,
+            matched: true,
+        })
+        .unwrap();
+        drop(rec);
+
+        let (drafted, _) = synthesize_draft_from_journal_with_meta(
+            "studio-draft",
+            &explore_journal_path(&home, &session),
+            &presets_root,
+            false,
+            true,
+        )
+        .unwrap();
+        let draft_rep =
+            crate::preset::verify::verify_preset_dir(&drafted.dir, "studio-draft", true, today);
+        assert!(
+            draft_rep.valid,
+            "draft --with-meta should pass strict verify: {:?}",
+            draft_rep.errors
+        );
+        let toml_str = fs::read_to_string(&drafted.toml_path).unwrap();
+        let guide_str = fs::read_to_string(&drafted.guide_path).unwrap();
+        assert!(!guide_str.contains("## Core Workflows (TODO)"));
+        assert!(guide_str.contains("## Core Workflows"));
+        assert!(guide_str.contains("Open danger modal"));
+        assert!(guide_str.contains("wait --text \"Saved\""));
+        assert!(toml_str.contains("capture-handoff-delete-workspace"));
+        assert!(toml_str.contains("# [[action_rules]]"));
     }
 }

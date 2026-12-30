@@ -9,10 +9,15 @@ pub mod policy;
 pub mod schema;
 pub mod verify;
 
-pub use draft::{init_preset_dir, synthesize_draft_from_journal, CreatedPresetFiles};
+pub use draft::{
+    CreatedPresetFiles, init_preset_dir, init_preset_dir_with_meta, synthesize_draft_from_journal,
+    synthesize_draft_from_journal_with_meta,
+};
 pub use explore::{
-    explore_journal_path, read_explore_journal, redact_url_for_explore, summarize_journal,
-    ExploreEvent, ExploreRecorder, ExploreSummary, HostCount, InteractionSummary, RouteEntry,
+    ExploreEvent, ExploreLandmark, ExploreRecorder, ExploreSummary, HostCount, InteractionSummary,
+    MAX_CAPTURE_LANDMARKS, MAX_DELTA_ITEMS, RouteEntry, RouteLandmarks, TimelineStep,
+    WaitSignalSummary, compute_landmark_delta, explore_journal_path, read_explore_journal,
+    redact_url_for_explore, summarize_journal,
 };
 pub use ledger::{LedgerCheckOutcome, LedgerScope, LedgerUsage, PresetLedger};
 pub use lint::{

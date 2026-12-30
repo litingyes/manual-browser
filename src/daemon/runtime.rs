@@ -1247,11 +1247,14 @@ impl SessionRuntime {
         if let Some(ref mut recorder) = self.explore_recorder {
             let _ = recorder.record(ExploreEvent::Nav {
                 ts_ms: now_ms,
+                seq: None,
                 command: command.to_string(),
                 host,
                 path_pattern,
                 title: (!title.is_empty()).then(|| title.to_string()),
                 interval_ms,
+                delta_added: Vec::new(),
+                delta_removed: Vec::new(),
             });
         }
     }
@@ -1276,14 +1279,19 @@ impl SessionRuntime {
         if let Some(ref mut recorder) = self.explore_recorder {
             let _ = recorder.record(ExploreEvent::Interaction {
                 ts_ms: now_ms,
+                seq: None,
                 command: command.to_string(),
                 host,
                 path_pattern,
+                after_host: None,
+                after_path_pattern: None,
                 role: role.map(str::to_string),
                 name: name.map(str::to_string),
                 input_type: input_type.map(str::to_string),
                 key: key.map(str::to_string),
                 interval_ms,
+                delta_added: Vec::new(),
+                delta_removed: Vec::new(),
             });
         }
     }
@@ -1309,6 +1317,7 @@ impl SessionRuntime {
         if let Some(ref mut recorder) = self.explore_recorder {
             let _ = recorder.record(ExploreEvent::SnapshotSummary {
                 ts_ms: now_unix_ms(),
+                seq: None,
                 host,
                 path_pattern,
                 title: (!title.is_empty()).then(|| title.to_string()),
@@ -1334,6 +1343,7 @@ impl SessionRuntime {
         if let Some(ref mut recorder) = self.explore_recorder {
             let _ = recorder.record(ExploreEvent::Signal {
                 ts_ms: now_unix_ms(),
+                seq: None,
                 host,
                 path_pattern,
                 signal,

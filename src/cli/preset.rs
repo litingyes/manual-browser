@@ -618,23 +618,31 @@ mod tests {
         let mut rec = ExploreRecorder::new(&home, &s1, true).unwrap();
         rec.record(ExploreEvent::Nav {
             ts_ms: 1000,
+            seq: None,
             command: "open".to_string(),
             host: "app.example.com".to_string(),
             path_pattern: "/projects/*".to_string(),
             title: Some("Projects".to_string()),
             interval_ms: None,
+            delta_added: Vec::new(),
+            delta_removed: Vec::new(),
         })
         .unwrap();
         rec.record(ExploreEvent::Interaction {
             ts_ms: 2500,
+            seq: None,
             command: "click".to_string(),
             host: "app.example.com".to_string(),
             path_pattern: "/projects/*".to_string(),
+            after_host: None,
+            after_path_pattern: None,
             role: Some("button".to_string()),
             name: Some("Create".to_string()),
             input_type: None,
             key: None,
             interval_ms: Some(1500),
+            delta_added: Vec::new(),
+            delta_removed: Vec::new(),
         })
         .unwrap();
         drop(rec);
