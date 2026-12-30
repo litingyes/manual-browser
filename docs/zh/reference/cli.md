@@ -17,7 +17,7 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 | `--cdp <port\|url>` | — | — | 连接显式 CDP 端口、`http://` 地址或 `ws://`/`wss://` 地址 |
 | `--chrome-path <path>` | `MANUAL_BROWSER_CHROME_PATH` | 自动探测 | 指定 Google Chrome 可执行文件路径 |
 | `--connect-timeout <ms>` | — | `30000` | 连接或启动 Chrome 的超时时间（毫秒） |
-| `--timeout <ms>` | — | `30000`（daemon）/ `15000`（registry，上限 `60000`） | 命令执行、`wait --text` 与 Registry HTTP 请求超时（毫秒） |
+| `--timeout <ms>` | — | `30000`（daemon）/ `15000`（registry，上限 `60000`） | 命令执行、`wait --text` 与 Registry HTTP 请求超时（未显式传参时，长文本 `fill`/`type` 与长 `wait <ms>` 会自动延长） |
 | `--seed <u64>` | — | 系统熵 | 会话创建时绑定的确定性随机种子 |
 | `--json` | — | `false` | 输出机器可读 JSON `{ ok, data, meta }` / `{ ok: false, error, meta }` |
 | `--preset <name>` | `MANUAL_BROWSER_PRESET` | — | 显式绑定指定站点预设（覆盖按主机名自动匹配） |
@@ -79,7 +79,7 @@ description: manual-browser（mb）完整 CLI 参数、子命令、环境变量�
 - `preset guide <name>` —— 输出预设目录中的 `guide.md` 操作说明。
 - `preset init <name> [--domain <host>] [--project | --user] [--with-meta] [--force]` —— 初始化空白预设模板（`preset.toml` + `guide.md`，可选 `meta.toml`）。
 - `preset validate [name]` —— 校验单个或全部已发现预设（`preset.toml` Schema）；错误时以退出码 `2`（`preset_invalid`）失败。
-- `preset verify [name] [--live] [--strict]` —— 执行静态包规范/符号链接/`meta.toml`/章节/隐私安全 Lint 校验；`--live`（必传 `<name>`）审计当前活动页，`--strict` 启用社区 CI 规则。
+- `preset verify [name] [--live] [--from-session <session>] [--strict]` —— 执行静态包规范/符号链接/`meta.toml`/章节/隐私安全 Lint 校验；`--live`（必传 `<name>`）审计当前活动页，`--from-session <session>`（必传 `<name>`）基于探索日志中的多状态采样/交互离线审计规则覆盖，`--strict` 启用社区 CI 规则。
 - `preset resume` —— 在核验所有受管标签页均干净后解除 `handoff_required` 暂停（未运行会话时不冷启动守护进程）。
 - `preset explore start [--fresh]` —— 在运行中会话开启探索日志记录（`--fresh` 会先清空原有日志）。
 - `preset explore stop` —— 停止当前会话的探索日志记录。

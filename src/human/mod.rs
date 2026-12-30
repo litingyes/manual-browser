@@ -16,6 +16,7 @@ pub use cdp_driver::CdpInputDriver;
 pub use cognitive::{AttentionState, PaceParams};
 pub use driver::{InputDriver, KeySpec, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, MouseButton, Rect};
 pub use motor::MAX_SCROLL_DISTANCE_PX;
+pub use typing::estimate_typing_timeout_ms;
 
 const VISUAL_SCAN_MIN_DIST: f64 = 200.0;
 

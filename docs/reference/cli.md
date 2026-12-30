@@ -17,7 +17,7 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 | `--cdp <port\|url>` | — | — | Connect to an explicit CDP port, `http://` URL, or `ws://`/`wss://` URL |
 | `--chrome-path <path>` | `MANUAL_BROWSER_CHROME_PATH` | auto-discovered | Explicit path to the Google Chrome executable |
 | `--connect-timeout <ms>` | — | `30000` | Timeout while connecting to or launching Chrome |
-| `--timeout <ms>` | — | `30000` (daemon) / `15000` (registry, max `60000`) | Timeout for command execution, `wait --text`, and Registry HTTP requests |
+| `--timeout <ms>` | — | `30000` (daemon) / `15000` (registry, max `60000`) | Timeout for command execution, `wait --text`, and Registry HTTP requests (auto-extends for long `fill`/`type` inputs and longer `wait <ms>` unless explicitly set) |
 | `--seed <u64>` | — | OS entropy | Deterministic RNG seed bound at session creation |
 | `--json` | — | `false` | Emit machine-readable JSON `{ ok, data, meta }` / `{ ok: false, error, meta }` |
 | `--preset <name>` | `MANUAL_BROWSER_PRESET` | — | Bind an explicit site preset by name (overrides host auto-matching) |
@@ -79,7 +79,7 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 - `preset guide <name>` — Print the preset's `guide.md` agent playbook.
 - `preset init <name> [--domain <host>] [--project | --user] [--with-meta] [--force]` — Initialize a starter `preset.toml` + `guide.md` (and optional `meta.toml`) directory (`--domain` defaults to `example.com`).
 - `preset validate [name]` — Validate one preset or all discovered presets (`preset.toml` schema); exits `2` (`preset_invalid`) on any error.
-- `preset verify [name] [--live] [--strict]` — Run static package/symlink/meta/heading/privacy lint verification; add `--live` (requires `<name>`) to audit rules against the active tab, or `--strict` for community CI checks.
+- `preset verify [name] [--live] [--from-session <session>] [--strict]` — Run static package/symlink/meta/heading/privacy lint verification; add `--live` (requires `<name>`) to audit rules against the active tab, `--from-session <session>` (requires `<name>`) to audit rules offline across multi-state captures/interactions in an exploration journal, or `--strict` for community CI checks.
 - `preset resume` — Re-check all live owned tabs and resume after a `handoff_required` pause (fails without spawning a daemon if the session is stopped).
 - `preset explore start [--fresh]` — Enable exploration journal recording on the active session (`--fresh` truncates any existing journal first).
 - `preset explore stop` — Stop exploration recording on the active session.

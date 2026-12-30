@@ -42,15 +42,39 @@ pub async fn send_once(
         }
     })
     .await
-    .map_err(|_| {
-        AppError::new(
-            ErrorCode::DaemonError,
-            format!(
-                "timed out waiting for daemon response after {}ms",
-                timeout.as_millis()
-            ),
-        )
-    })?
+    .map_err(|_| timeout_error_for_command(&req.command, timeout))?
+}
+
+fn timeout_error_for_command(command: &DaemonCommand, timeout: Duration) -> AppError {
+    let hint = match command {
+        DaemonCommand::Fill { .. } | DaemonCommand::Type { .. } => {
+            "The daemon may still be finishing typing in Chrome. Run `manual-browser snapshot -i` to check the field before retrying so text is not duplicated, or pass `--timeout <ms>` for very long inputs."
+        }
+        DaemonCommand::Click { .. }
+        | DaemonCommand::DblClick { .. }
+        | DaemonCommand::Hover { .. }
+        | DaemonCommand::Press { .. }
+        | DaemonCommand::Scroll { .. }
+        | DaemonCommand::Open { .. }
+        | DaemonCommand::Back
+        | DaemonCommand::Forward
+        | DaemonCommand::Reload { .. }
+        | DaemonCommand::TabNew { .. }
+        | DaemonCommand::TabUse { .. }
+        | DaemonCommand::TabClose { .. } => {
+            "The daemon may still be completing the action in Chrome. Inspect page state with `manual-browser snapshot -i` or `get url` before retrying, or pass `--timeout <ms>`."
+        }
+        _ => "Increase `--timeout <ms>` or check session state with `manual-browser status`.",
+    };
+
+    AppError::new(
+        ErrorCode::DaemonError,
+        format!(
+            "timed out waiting for daemon response after {}ms",
+            timeout.as_millis()
+        ),
+    )
+    .with_hint(hint)
 }
 
 /// Sends an IPC request to an already-running daemon without spawning one.
@@ -379,4 +403,59 @@ pub async fn close_all_sessions(home: &Path) -> Result<usize, AppError> {
     }
 
     Ok(closed_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_timeout_error_for_command_provides_safe_hints() {
+        let fill_err = timeout_error_for_command(
+            &DaemonCommand::Fill {
+                ref_id: "@e1".to_string(),
+                text: "hello".to_string(),
+            },
+            Duration::from_millis(35_000),
+        );
+        assert_eq!(fill_err.code, ErrorCode::DaemonError);
+        assert_eq!(
+            fill_err.message,
+            "timed out waiting for daemon response after 35000ms"
+        );
+        assert!(
+            fill_err
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("snapshot -i") && h.contains("duplicated"))
+        );
+
+        let click_err = timeout_error_for_command(
+            &DaemonCommand::Click {
+                ref_id: "@e2".to_string(),
+            },
+            Duration::from_millis(35_000),
+        );
+        assert!(
+            click_err
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("get url") && h.contains("before retrying"))
+        );
+
+        let snap_err = timeout_error_for_command(
+            &DaemonCommand::Snapshot {
+                interactive_only: true,
+                delta: false,
+                max_depth: None,
+            },
+            Duration::from_millis(35_000),
+        );
+        assert!(
+            snap_err
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("manual-browser status"))
+        );
+    }
 }

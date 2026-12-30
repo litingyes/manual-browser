@@ -475,3 +475,109 @@ fn test_preset_list_with_custom_manual_browser_home_ignores_os_home_presets() {
         "os-global-only must still not appear in preset list: {presets:?}"
     );
 }
+
+#[test]
+fn test_preset_verify_from_session_offline_multi_state() {
+    let home = TempHome::new("verifyjournal");
+    let preset_dir = home.0.join("presets").join("multi-app");
+    std::fs::create_dir_all(&preset_dir).unwrap();
+    std::fs::write(
+        preset_dir.join("preset.toml"),
+        r#"
+schema_version = 1
+name = "multi-app"
+domains = ["app.example.com"]
+
+[[action_rules]]
+id = "submit-btn"
+commands = ["click"]
+match_role = ["button"]
+match_name_regex = "(?i)^generate$"
+mode = "cooldown"
+min_interval_secs = 30
+
+[[action_rules]]
+id = "delete-menu"
+commands = ["click"]
+match_role = ["menuitem"]
+match_name_regex = "(?i)^delete$"
+mode = "handoff"
+"#,
+    )
+    .unwrap();
+    std::fs::write(preset_dir.join("guide.md"), "# multi-app\n").unwrap();
+
+    let explore_dir = home.0.join("explore");
+    std::fs::create_dir_all(&explore_dir).unwrap();
+    let journal_lines = [
+        serde_json::json!({
+            "kind": "capture",
+            "ts_ms": 1,
+            "seq": 1,
+            "host": "app.example.com",
+            "path_pattern": "/project/*",
+            "title": "Project",
+            "note": "Main view",
+            "ref_count": 1,
+            "landmarks": [{ "role": "button", "name": "Generate" }]
+        }),
+        serde_json::json!({
+            "kind": "capture",
+            "ts_ms": 2,
+            "seq": 2,
+            "host": "app.example.com",
+            "path_pattern": "/project/*",
+            "title": "Project",
+            "note": "More options menu",
+            "ref_count": 1,
+            "landmarks": [{ "role": "menuitem", "name": "Delete" }]
+        }),
+    ]
+    .into_iter()
+    .map(|v| v.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
+    std::fs::write(explore_dir.join("explore-audit.jsonl"), journal_lines).unwrap();
+
+    let verify_out = run_cli(
+        &home,
+        &[
+            "--json",
+            "preset",
+            "verify",
+            "multi-app",
+            "--from-session",
+            "explore-audit",
+        ],
+    );
+    assert!(
+        verify_out.status.success(),
+        "preset verify --from-session failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&verify_out.stdout),
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    let val: Value = serde_json::from_slice(&verify_out.stdout).unwrap();
+    assert_eq!(val["ok"], true);
+    assert_eq!(val["data"]["valid"], true);
+    assert_eq!(val["data"]["journal"]["capture_count"], 2);
+    let rules = val["data"]["journal"]["action_rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[0]["status"], "rule_matched_ok");
+    assert_eq!(rules[1]["status"], "rule_matched_ok");
+    assert!(
+        !home.0.join("sessions").exists(),
+        "preset verify --from-session must not spawn daemon or Chrome"
+    );
+
+    let missing_name = run_cli(
+        &home,
+        &[
+            "--json",
+            "preset",
+            "verify",
+            "--from-session",
+            "explore-audit",
+        ],
+    );
+    assert_eq!(missing_name.status.code(), Some(2));
+}

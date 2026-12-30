@@ -15,11 +15,11 @@ use crate::error::{AppError, ErrorCode};
 use crate::preset::{
     CivilDate, PresetName, PresetSource, RegistryClient, SearchQuery, SecurityAuditSummary,
     ValidationReport, check_remote_update, commit_staged_install, detect_local_modifications,
-    discover_presets, evaluate_staleness, explore_journal_path, init_preset_dir_with_meta,
-    is_symlink_or_exists, load_preset_by_name, load_preset_from_dir, parse_install_spec,
-    read_explore_journal, read_optional_meta, read_source_provenance, search_presets,
-    stage_remote_preset, submit_report, summarize_journal, synthesize_draft_from_journal_with_meta,
-    validate_preset_toml, verify_preset_dir,
+    discover_presets, evaluate_journal_audit, evaluate_staleness, explore_journal_path,
+    init_preset_dir_with_meta, is_symlink_or_exists, load_preset_by_name, load_preset_from_dir,
+    parse_install_spec, read_explore_journal, read_optional_meta, read_source_provenance,
+    search_presets, stage_remote_preset, submit_report, summarize_journal,
+    synthesize_draft_from_journal_with_meta, validate_preset_toml, verify_preset_dir,
 };
 
 /// Resolves the destination presets root directory and [`PresetSource`] for `init`/`draft`/`install`.
@@ -404,11 +404,13 @@ pub fn handle_preset_validate(
     Ok(payload)
 }
 
-/// Runs static verification (structure, symlinks, schema, meta, headings, lint) and optional `--live` audit.
+/// Runs static verification (structure, symlinks, schema, meta, headings, lint), optional
+/// `--live` audit, and optional offline `--from-session` multi-state journal audit.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_preset_verify(
     name: Option<&str>,
     live: bool,
+    from_session: Option<&str>,
     strict: bool,
     project_presets_dir: Option<&Path>,
     home: &Path,
@@ -420,6 +422,12 @@ pub async fn handle_preset_verify(
         return Err(AppError::new(
             ErrorCode::InvalidArgs,
             "`preset verify --live` requires a preset <name>",
+        ));
+    }
+    if from_session.is_some() && name.is_none() {
+        return Err(AppError::new(
+            ErrorCode::InvalidArgs,
+            "`preset verify --from-session` requires a preset <name>",
         ));
     }
 
@@ -442,6 +450,27 @@ pub async fn handle_preset_verify(
         .map(|r| r.name.clone())
         .collect();
     let invalid_count = invalid_names.len();
+
+    let mut journal_report = Value::Null;
+    if let (Some(raw_session), 0) = (from_session, invalid_count) {
+        let preset_name = name.expect("checked Some");
+        let journal_session = SessionId::parse(raw_session)?;
+        let journal_path = explore_journal_path(home, &journal_session);
+        let events = read_explore_journal(&journal_path)?;
+        let handle = load_preset_by_name(preset_name, project_presets_dir, home)?;
+        let report = evaluate_journal_audit(
+            handle.compiled(),
+            journal_session.as_str(),
+            &journal_path,
+            &events,
+        );
+        journal_report = serde_json::to_value(&report).map_err(|err| {
+            AppError::new(
+                ErrorCode::DaemonError,
+                format!("failed to serialize journal audit report: {err}"),
+            )
+        })?;
+    }
 
     let mut live_report = Value::Null;
     let mut live_meta = None;
@@ -480,6 +509,7 @@ pub async fn handle_preset_verify(
         "invalid_count": invalid_count,
         "results": reports,
         "live": live_report,
+        "journal": journal_report,
     });
 
     if invalid_count > 0 {
@@ -1152,6 +1182,7 @@ pub async fn dispatch_preset_command(
             let (data, meta) = handle_preset_verify(
                 args.name.as_deref(),
                 args.live,
+                args.from_session.as_deref(),
                 args.strict,
                 project_presets_dir,
                 home,

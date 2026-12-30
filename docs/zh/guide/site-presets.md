@@ -222,6 +222,8 @@ manual-browser preset draft example-app --project --with-meta
 # 5. 完善文件后运行校验、安全体检与实时页面规则审计
 manual-browser preset validate example-app
 manual-browser preset verify example-app --live
+# 基于探索日志离线审计多个视图、展开菜单与弹窗状态下的规则覆盖
+manual-browser preset verify example-app --from-session default
 manual-browser preset verify example-app --strict
 manual-browser preset show example-app
 manual-browser preset list

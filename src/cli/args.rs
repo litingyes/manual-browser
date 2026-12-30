@@ -10,6 +10,7 @@ use crate::human::MAX_SCROLL_DISTANCE_PX;
 
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+pub const MAX_AUTO_COMMAND_TIMEOUT_MS: u64 = 600_000;
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 1_800;
 
 /// Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.
@@ -54,7 +55,7 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = DEFAULT_CONNECT_TIMEOUT_MS)]
     pub connect_timeout: u64,
 
-    /// Timeout in milliseconds for command execution (defaults to 30000ms for daemon, 15000ms for registry).
+    /// Timeout in milliseconds for command execution (defaults to 30000ms for daemon, 15000ms for registry; auto-extends for long `fill`/`type` and `wait <ms>`).
     #[arg(long, global = true)]
     pub timeout: Option<u64>,
 
@@ -421,6 +422,9 @@ pub struct PresetVerifyArgs {
     /// Audit `domains`, handoff signals, and `[[action_rules]]` against the active live tab.
     #[arg(long)]
     pub live: bool,
+    /// Audit `domains` and `[[action_rules]]` offline across multi-state captures/interactions in an exploration journal.
+    #[arg(long)]
+    pub from_session: Option<String>,
     /// Enforce community CI rules (required `meta.toml`, required guide headings, zero PII/paths).
     #[arg(long)]
     pub strict: bool,
@@ -696,6 +700,31 @@ pub fn resolve_session_id(cli: &Cli) -> Result<SessionId, AppError> {
 /// Returns the effective daemon command timeout in milliseconds (defaults to `30_000`).
 pub fn resolve_command_timeout_ms(cli: &Cli) -> u64 {
     cli.timeout.unwrap_or(DEFAULT_TIMEOUT_MS)
+}
+
+/// Returns the effective daemon command timeout in milliseconds, auto-extending for long
+/// `fill`/`type` inputs and longer `wait <ms>` durations unless `--timeout` is explicitly set.
+pub fn resolve_effective_command_timeout_ms(cli: &Cli, effective_pace: PacePreset) -> u64 {
+    if let Some(explicit) = cli.timeout {
+        return explicit;
+    }
+
+    match &cli.command {
+        Commands::Fill(args) => {
+            crate::human::estimate_typing_timeout_ms(&args.text, effective_pace)
+                .clamp(DEFAULT_TIMEOUT_MS, MAX_AUTO_COMMAND_TIMEOUT_MS)
+        }
+        Commands::Type(args) => {
+            crate::human::estimate_typing_timeout_ms(&args.text, effective_pace)
+                .clamp(DEFAULT_TIMEOUT_MS, MAX_AUTO_COMMAND_TIMEOUT_MS)
+        }
+        Commands::Wait(args) if args.ms.is_some() => args
+            .ms
+            .unwrap()
+            .saturating_add(10_000)
+            .max(DEFAULT_TIMEOUT_MS),
+        _ => DEFAULT_TIMEOUT_MS,
+    }
 }
 
 /// Returns the effective Registry HTTP timeout in milliseconds (defaults to `15_000`, capped at `60_000`).
@@ -1388,5 +1417,74 @@ mod tests {
         handle
             .join()
             .expect("CLI parsing must fit within a 1 MiB stack");
+    }
+
+    #[test]
+    fn test_resolve_effective_command_timeout_ms_and_verify_from_session() {
+        let short_fill = parse_from(["manual-browser", "fill", "@e1", "hi"]).unwrap();
+        assert_eq!(
+            resolve_effective_command_timeout_ms(&short_fill, PacePreset::Careful),
+            30_000
+        );
+
+        let text_129 = "a".repeat(129);
+        let long_fill = parse_from(["manual-browser", "fill", "@e1", &text_129]).unwrap();
+        assert_eq!(
+            resolve_effective_command_timeout_ms(&long_fill, PacePreset::Careful),
+            87_080
+        );
+
+        let huge_text = "x".repeat(5_000);
+        let huge_type = parse_from(["manual-browser", "type", "@e1", &huge_text]).unwrap();
+        assert_eq!(
+            resolve_effective_command_timeout_ms(&huge_type, PacePreset::Careful),
+            600_000
+        );
+
+        let explicit_timeout = parse_from([
+            "manual-browser",
+            "--timeout",
+            "12000",
+            "fill",
+            "@e1",
+            &text_129,
+        ])
+        .unwrap();
+        assert_eq!(
+            resolve_effective_command_timeout_ms(&explicit_timeout, PacePreset::Careful),
+            12_000
+        );
+
+        let wait_ms = parse_from(["manual-browser", "wait", "45000"]).unwrap();
+        assert_eq!(
+            resolve_effective_command_timeout_ms(&wait_ms, PacePreset::Natural),
+            55_000
+        );
+
+        let wait_text = parse_from(["manual-browser", "wait", "--text", "Ready"]).unwrap();
+        assert_eq!(
+            resolve_effective_command_timeout_ms(&wait_text, PacePreset::Careful),
+            30_000
+        );
+
+        let verify = parse_from([
+            "manual-browser",
+            "preset",
+            "verify",
+            "foo",
+            "--from-session",
+            "demo",
+        ])
+        .unwrap();
+        match verify.command {
+            Commands::Preset {
+                action: PresetCommand::Verify(args),
+            } => {
+                assert_eq!(args.name.as_deref(), Some("foo"));
+                assert_eq!(args.from_session.as_deref(), Some("demo"));
+                assert!(!args.live);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

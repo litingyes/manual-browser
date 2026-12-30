@@ -52,7 +52,7 @@ Preset names must match `^[a-z0-9][a-z0-9_-]{0,63}$`.
 6. **Validate and verify**:
    - Fast schema check: `manual-browser preset validate [<name>]` (exits `2` on schema or regex errors).
    - Static hygiene, privacy, symlink, and security check: `manual-browser preset verify [<name>] [--strict]` (`--strict` enforces community CI rules: required `meta.toml`, required non-empty `## Core Workflows` and `## Handoff & Safety Boundaries`, no `.source.json`, and zero PII/local paths).
-   - Live page rule audit (pure read-only, zero pacing delay): `manual-browser preset verify <name> --live` reports `domain_match`, `allow_domains_ok`, main/subframe URL and text hits, `rule_overbroad` (`> 5` matches), and `rule_unmatched_on_route`.
+   - Live page rule audit (pure read-only, zero pacing delay): `manual-browser preset verify <name> --live` reports `domain_match`, `allow_domains_ok`, main/subframe URL and text hits, `rule_overbroad` (`> 5` matches), and `rule_unmatched_on_route`. Re-run `--live` while collapsed menus or dialogs are open, or capture multiple UI states with `preset explore capture` and audit them together offline via `manual-browser preset verify <name> --from-session <session>`.
    - Inspect compiled rules and metadata with `manual-browser preset show <name>` and `manual-browser preset list`.
 
 ## Handoff & Resume Discipline

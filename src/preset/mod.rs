@@ -64,7 +64,8 @@ pub use schema::{
     parse_and_compile_preset, validate_preset_toml,
 };
 pub use verify::{
-    LiveAuditReport, LiveRuleAudit, MAX_EXPECTED_RULE_MATCHES, MAX_RULE_SAMPLES,
-    REQUIRED_STRICT_HEADINGS, STANDARD_GUIDE_HEADINGS, VerifyReport, evaluate_live_audit,
-    parse_guide_h2_sections, verify_preset_dir,
+    JournalAuditReport, JournalRuleAudit, LiveAuditReport, LiveRuleAudit,
+    MAX_EXPECTED_RULE_MATCHES, MAX_RULE_SAMPLES, REQUIRED_STRICT_HEADINGS, STANDARD_GUIDE_HEADINGS,
+    VerifyReport, evaluate_journal_audit, evaluate_live_audit, parse_guide_h2_sections,
+    verify_preset_dir,
 };

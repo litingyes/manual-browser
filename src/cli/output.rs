@@ -537,6 +537,26 @@ fn format_explore_capture(data: &Value) -> String {
     lines.join("\n")
 }
 
+fn format_rule_samples(samples: Option<&Value>) -> String {
+    let Some(arr) = samples.and_then(Value::as_array) else {
+        return String::new();
+    };
+    let parts: Vec<String> = arr
+        .iter()
+        .take(3)
+        .filter_map(|s| {
+            let role = s.get("role").and_then(Value::as_str)?;
+            let name = s.get("name").and_then(Value::as_str).unwrap_or("");
+            Some(format!("{role} {name:?}"))
+        })
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", parts.join(", "))
+    }
+}
+
 fn format_preset_verify(data: &Value) -> String {
     let mut lines = Vec::new();
     if let Some(results) = data.get("results").and_then(Value::as_array) {
@@ -575,12 +595,94 @@ fn format_preset_verify(data: &Value) -> String {
         lines.push(format!(
             "live: host={host} domain_match={dom_ok} allow_domains_ok={allow_ok}"
         ));
+        if let Some(url_signals) = live.get("url_signals").and_then(Value::as_array) {
+            for sig in url_signals {
+                let kind = sig.get("kind").and_then(Value::as_str).unwrap_or("url");
+                let scope = sig.get("scope").and_then(Value::as_str).unwrap_or("");
+                let pattern = sig.get("pattern").and_then(Value::as_str).unwrap_or("");
+                lines.push(format!("  signal [{kind}/{scope}]: {pattern}"));
+            }
+        }
+        if let Some(text_signals) = live.get("text_signals").and_then(Value::as_array) {
+            for sig in text_signals {
+                let kind = sig.get("kind").and_then(Value::as_str).unwrap_or("text");
+                let scope = sig.get("scope").and_then(Value::as_str).unwrap_or("");
+                let pattern = sig.get("pattern").and_then(Value::as_str).unwrap_or("");
+                lines.push(format!("  signal [{kind}/{scope}]: {pattern}"));
+            }
+        }
+        let mut saw_unmatched = false;
         if let Some(rules) = live.get("action_rules").and_then(Value::as_array) {
             for r in rules {
                 let id = r.get("id").and_then(Value::as_str).unwrap_or("");
                 let status = r.get("status").and_then(Value::as_str).unwrap_or("");
                 let count = r.get("match_count").and_then(Value::as_u64).unwrap_or(0);
-                lines.push(format!("  rule {id}: {status} (matches={count})"));
+                if status == "rule_unmatched_on_route" {
+                    saw_unmatched = true;
+                }
+                let samples = format_rule_samples(r.get("samples"));
+                lines.push(format!("  rule {id}: {status} (matches={count}){samples}"));
+            }
+        }
+        if let Some(warnings) = live.get("warnings").and_then(Value::as_array) {
+            for w in warnings.iter().filter_map(Value::as_str) {
+                lines.push(format!("  warning: {w}"));
+            }
+        }
+        if saw_unmatched {
+            lines.push(
+                "  hint: open collapsed menus/dialogs and re-run `--live`, or capture states with `preset explore capture` and audit with `--from-session <session>`"
+                    .to_string(),
+            );
+        }
+    }
+    if let Some(journal) = data.get("journal").filter(|v| !v.is_null()) {
+        let session = journal.get("session").and_then(Value::as_str).unwrap_or("");
+        let events = journal
+            .get("event_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let captures = journal
+            .get("capture_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let interactions = journal
+            .get("interaction_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        lines.push(format!(
+            "journal: session={session} events={events} captures={captures} interactions={interactions}"
+        ));
+        if let Some(unallowed) = journal.get("unallowed_hosts").and_then(Value::as_array) {
+            let joined: Vec<&str> = unallowed.iter().filter_map(Value::as_str).collect();
+            if !joined.is_empty() {
+                lines.push(format!("  unallowed_hosts: {}", joined.join(", ")));
+            }
+        }
+        if let Some(signals) = journal.get("observed_signals").and_then(Value::as_array) {
+            let joined: Vec<&str> = signals.iter().filter_map(Value::as_str).collect();
+            if !joined.is_empty() {
+                lines.push(format!("  observed_signals: {}", joined.join(", ")));
+            }
+        }
+        if let Some(rules) = journal.get("action_rules").and_then(Value::as_array) {
+            for r in rules {
+                let id = r.get("id").and_then(Value::as_str).unwrap_or("");
+                let status = r.get("status").and_then(Value::as_str).unwrap_or("");
+                let states = r.get("matched_states").and_then(Value::as_u64).unwrap_or(0);
+                let max_matches = r
+                    .get("max_matches_in_state")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let samples = format_rule_samples(r.get("samples"));
+                lines.push(format!(
+                    "  rule {id}: {status} (states={states}, max_matches={max_matches}){samples}"
+                ));
+            }
+        }
+        if let Some(warnings) = journal.get("warnings").and_then(Value::as_array) {
+            for w in warnings.iter().filter_map(Value::as_str) {
+                lines.push(format!("  warning: {w}"));
             }
         }
     }
@@ -1005,5 +1107,81 @@ mod tests {
         );
         assert!(resume_out.contains("resumed preset ok-site"));
         assert!(resume_out.contains("checked 2 tab(s)"));
+    }
+
+    #[test]
+    fn test_format_preset_verify_renders_live_signals_samples_hint_and_journal() {
+        let meta = sample_meta();
+        let out = format_human_ok(
+            &Commands::Preset {
+                action: PresetCommand::Verify(crate::cli::args::PresetVerifyArgs {
+                    name: Some("ok-site".to_string()),
+                    live: true,
+                    from_session: Some("audit-sess".to_string()),
+                    strict: false,
+                }),
+            },
+            &json!({
+                "results": [
+                    { "name": "ok-site", "valid": true, "strict": false, "warnings": [], "errors": [] }
+                ],
+                "live": {
+                    "host": "app.example.com",
+                    "domain_match": true,
+                    "allow_domains_ok": true,
+                    "url_signals": [
+                        { "kind": "handoff_url", "scope": "subframe", "pattern": "accounts.example.com/*" }
+                    ],
+                    "text_signals": [
+                        { "kind": "handoff_text", "scope": "main", "pattern": "Sign in" }
+                    ],
+                    "action_rules": [
+                        {
+                            "id": "gen-btn",
+                            "status": "rule_matched_ok",
+                            "match_count": 1,
+                            "samples": [{ "role": "button", "name": "Generate" }]
+                        },
+                        {
+                            "id": "menu-del",
+                            "status": "rule_unmatched_on_route",
+                            "match_count": 0,
+                            "samples": []
+                        }
+                    ],
+                    "warnings": ["action rule \"menu-del\" matched 0 elements"]
+                },
+                "journal": {
+                    "session": "audit-sess",
+                    "event_count": 4,
+                    "capture_count": 2,
+                    "interaction_count": 1,
+                    "unallowed_hosts": ["extra.example.org"],
+                    "observed_signals": ["handoff_required"],
+                    "action_rules": [
+                        {
+                            "id": "menu-del",
+                            "status": "rule_matched_ok",
+                            "matched_states": 1,
+                            "max_matches_in_state": 1,
+                            "samples": [{ "role": "menuitem", "name": "Delete" }]
+                        }
+                    ],
+                    "warnings": ["visited host outside allow_domains"]
+                }
+            }),
+            &meta,
+        );
+        assert!(out.contains("signal [handoff_url/subframe]: accounts.example.com/*"));
+        assert!(out.contains("signal [handoff_text/main]: Sign in"));
+        assert!(out.contains("rule gen-btn: rule_matched_ok (matches=1) [button \"Generate\"]"));
+        assert!(out.contains("--from-session <session>"));
+        assert!(out.contains("journal: session=audit-sess events=4 captures=2 interactions=1"));
+        assert!(out.contains("unallowed_hosts: extra.example.org"));
+        assert!(out.contains("observed_signals: handoff_required"));
+        assert!(out.contains(
+            "rule menu-del: rule_matched_ok (states=1, max_matches=1) [menuitem \"Delete\"]"
+        ));
+        assert!(out.contains("warning: visited host outside allow_domains"));
     }
 }

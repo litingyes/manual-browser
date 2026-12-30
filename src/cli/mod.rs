@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::cli::args::{
-    Cli, Commands, DEFAULT_IDLE_TIMEOUT_SECS, SkillsCommand, resolve_command_timeout_ms,
-    resolve_connection_mode, resolve_explicit_pace, resolve_registry_timeout_ms,
+    Cli, Commands, DEFAULT_IDLE_TIMEOUT_SECS, SkillsCommand, resolve_connection_mode,
+    resolve_effective_command_timeout_ms, resolve_explicit_pace, resolve_registry_timeout_ms,
     resolve_session_id, to_daemon_command,
 };
 use crate::cli::doctor::run_doctor_with;
@@ -21,12 +21,13 @@ use crate::cli::output::{
 use crate::cli::preset::{PresetDispatchOutcome, dispatch_preset_command};
 use crate::cli::skills::{get_skill, list_skills};
 use crate::config::{ConnectionMode, PacePreset, resolve_home_dir};
+use crate::daemon::ipc::read_meta;
 use crate::daemon::{
     DaemonCommand, DaemonStartOpts, IpcRequest, ResponseMeta, cleanup_dead_session,
     close_all_sessions, run_daemon, send_or_spawn, send_without_spawn,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::preset::{PresetName, find_project_presets_dir};
+use crate::preset::{PresetName, find_project_presets_dir, load_preset_by_name};
 
 /// Primary CLI entrypoint shared by `manual-browser` and `mb`.
 pub fn main_entry() -> ExitCode {
@@ -133,7 +134,14 @@ async fn dispatch(cli: Cli) -> i32 {
     let project_presets_dir = cwd
         .as_deref()
         .and_then(|dir| find_project_presets_dir(dir, &home));
-    let cmd_timeout_ms = resolve_command_timeout_ms(&cli);
+    let effective_pace_for_timeout = infer_session_pace_for_timeout(
+        &cli,
+        explicit_pace,
+        &home,
+        &session,
+        project_presets_dir.as_deref(),
+    );
+    let cmd_timeout_ms = resolve_effective_command_timeout_ms(&cli, effective_pace_for_timeout);
     let registry_timeout_ms = resolve_registry_timeout_ms(&cli);
     let ipc_timeout = Duration::from_millis(cmd_timeout_ms.saturating_add(5_000));
 
@@ -144,6 +152,7 @@ async fn dispatch(cli: Cli) -> i32 {
             explicit_pace,
             explicit_mode.clone(),
             project_presets_dir.as_deref(),
+            cmd_timeout_ms,
         )
     };
 
@@ -371,12 +380,39 @@ fn emit_ok(command: &Commands, data: &Value, meta: &ResponseMeta, as_json: bool)
     }
 }
 
+fn infer_session_pace_for_timeout(
+    cli: &Cli,
+    explicit_pace: Option<PacePreset>,
+    home: &std::path::Path,
+    session: &crate::config::SessionId,
+    project_presets_dir: Option<&std::path::Path>,
+) -> PacePreset {
+    if let Some(pace) = explicit_pace {
+        return pace;
+    }
+    if cli.explore {
+        return PacePreset::Careful;
+    }
+    if let Some(meta) = read_meta(home, session) {
+        return meta.pace;
+    }
+    if let Some(ref preset_name) = cli.preset {
+        if let Ok(handle) = load_preset_by_name(preset_name, project_presets_dir, home) {
+            if let Some(default_pace) = handle.compiled().default_pace {
+                return default_pace;
+            }
+        }
+    }
+    PacePreset::Natural
+}
+
 fn build_ipc_request(
     cli: &Cli,
     command: DaemonCommand,
     explicit_pace: Option<PacePreset>,
     explicit_mode: Option<ConnectionMode>,
     project_presets_dir: Option<&std::path::Path>,
+    timeout_ms: u64,
 ) -> IpcRequest {
     let is_read_only_status = matches!(
         command,
@@ -391,7 +427,7 @@ fn build_ipc_request(
     }
     req.connection_mode = explicit_mode;
     req.seed = cli.seed;
-    req.timeout_ms = Some(resolve_command_timeout_ms(cli));
+    req.timeout_ms = Some(timeout_ms);
     if !is_read_only_status {
         req.preset = cli.preset.clone();
         req.project_presets_dir = project_presets_dir.map(std::path::Path::to_path_buf);
@@ -441,6 +477,7 @@ mod tests {
             Some(PacePreset::Careful),
             Some(ConnectionMode::Isolated),
             Some(presets_dir),
+            30_000,
         );
         assert_eq!(status_req.preset, None);
         assert_eq!(status_req.project_presets_dir, None);
@@ -457,6 +494,7 @@ mod tests {
             Some(PacePreset::Careful),
             Some(ConnectionMode::Isolated),
             Some(presets_dir),
+            30_000,
         );
         assert_eq!(open_req.preset.as_deref(), Some("google-flow"));
         assert_eq!(open_req.project_presets_dir.as_deref(), Some(presets_dir));
@@ -469,6 +507,7 @@ mod tests {
                 Some(PacePreset::Careful),
                 Some(ConnectionMode::Isolated),
                 Some(presets_dir),
+                30_000,
             );
             assert_eq!(ro_req.pace, None);
             assert_eq!(ro_req.preset, None);
@@ -477,5 +516,49 @@ mod tests {
             assert_eq!(ro_req.connection_mode, Some(ConnectionMode::Isolated));
             assert_eq!(ro_req.seed, Some(42));
         }
+    }
+
+    #[test]
+    fn test_infer_session_pace_from_persisted_meta_scales_fill_timeout() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mb-cli-timeout-meta-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let session = crate::config::SessionId::parse("careful-sess").unwrap();
+        let dir = crate::daemon::ipc::session_dir(&tmp, &session);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = crate::daemon::DaemonMeta {
+            pid: 1,
+            binary_version: env!("CARGO_PKG_VERSION").to_string(),
+            connection_mode: ConnectionMode::DefaultReuse,
+            ws_url: "ws://127.0.0.1:9222/devtools/browser/test".to_string(),
+            owned_targets: Vec::new(),
+            target_id: None,
+            last_url: None,
+            pace: PacePreset::Careful,
+            explicit_pace: Some(PacePreset::Careful),
+            seed: 42,
+            owned_chrome_pid: None,
+            isolated_dir: None,
+            window_id: None,
+            preset_name: None,
+            preset_path: None,
+            preset_binding: None,
+            handoff_pending: None,
+            exploring: false,
+        };
+        std::fs::write(
+            dir.join("daemon.meta.json"),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+
+        let text_129 = "a".repeat(129);
+        let cli = args::parse_from(["manual-browser", "fill", "@e1", &text_129]).unwrap();
+        let inferred = infer_session_pace_for_timeout(&cli, None, &tmp, &session, None);
+        assert_eq!(inferred, PacePreset::Careful);
+        assert_eq!(resolve_effective_command_timeout_ms(&cli, inferred), 87_080);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

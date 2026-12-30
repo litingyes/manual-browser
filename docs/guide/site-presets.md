@@ -222,6 +222,8 @@ manual-browser preset draft example-app --project --with-meta
 # 5. Refine files, then validate, verify privacy/security, and audit rules on the live tab
 manual-browser preset validate example-app
 manual-browser preset verify example-app --live
+# Audit multi-state rule coverage offline across captured views, menus, and dialogs
+manual-browser preset verify example-app --from-session default
 manual-browser preset verify example-app --strict
 manual-browser preset show example-app
 manual-browser preset list

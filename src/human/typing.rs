@@ -4,6 +4,7 @@ use rand::Rng;
 use rand::rngs::StdRng;
 use rand_distr::{Distribution, LogNormal};
 
+use crate::config::PacePreset;
 use crate::error::{AppError, ErrorCode};
 use crate::human::cognitive::PaceParams;
 use crate::human::driver::{InputDriver, KeySpec, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
@@ -454,6 +455,34 @@ pub async fn press_key_chord(
     Ok(())
 }
 
+/// Conservatively estimates a typing timeout in milliseconds for `text` under `pace`
+/// so long human-paced `fill`/`type` calls do not trip the default 30s command timeout.
+pub fn estimate_typing_timeout_ms(text: &str, pace: PacePreset) -> u64 {
+    let params = PaceParams::for_preset(pace);
+    let idle_max_ms = params.idle_pause_ms.map_or(0, |(_, hi)| hi);
+    let base_overhead_ms = 11_000_u64.saturating_add(idle_max_ms);
+    let ms_per_ascii = match pace {
+        PacePreset::Brisk => 250_u64,
+        PacePreset::Natural => 380_u64,
+        PacePreset::Careful => 520_u64,
+    };
+    let ms_per_non_ascii = 350_u64;
+
+    let mut ascii_chars = 0_u64;
+    let mut total_chars = 0_u64;
+    for ch in text.chars() {
+        total_chars += 1;
+        if ch.is_ascii() {
+            ascii_chars += 1;
+        }
+    }
+    let non_ascii_chars = total_chars - ascii_chars;
+
+    base_overhead_ms
+        .saturating_add(ascii_chars.saturating_mul(ms_per_ascii))
+        .saturating_add(non_ascii_chars.saturating_mul(ms_per_non_ascii))
+}
+
 /// Types mixed ASCII, newline/tab, and non-ASCII/CJK/emoji text with realistic pacing and optional typos.
 pub async fn type_text(
     driver: &dyn InputDriver,
@@ -718,5 +747,42 @@ mod tests {
             parse_key_expr("Bogus+a").unwrap_err().code,
             ErrorCode::InvalidArgs
         );
+    }
+
+    #[tokio::test]
+    async fn test_estimate_typing_timeout_covers_simulated_typing() {
+        use super::estimate_typing_timeout_ms;
+
+        let mixed = "Generate a calm acoustic guitar melody in warm afternoon light, with gentle fingerpicking and natural room reverb. 温暖木吉他旋律，自然混响。";
+        assert!(
+            estimate_typing_timeout_ms(mixed, PacePreset::Brisk)
+                < estimate_typing_timeout_ms(mixed, PacePreset::Natural)
+        );
+        assert!(
+            estimate_typing_timeout_ms(mixed, PacePreset::Natural)
+                < estimate_typing_timeout_ms(mixed, PacePreset::Careful)
+        );
+
+        let sample_150 = "A white ceramic coffee cup resting on a warm sunlit oak table beside a linen napkin, soft morning shadows, shallow depth of field, natural film grain.";
+        assert!(sample_150.chars().count() >= 150);
+
+        for pace in [PacePreset::Brisk, PacePreset::Natural, PacePreset::Careful] {
+            let mut engine = HumanEngine::new(pace, 42);
+            let driver = RecordingDriver::new();
+            engine.type_text(&driver, sample_150, false).await.unwrap();
+            let simulated_ms: u64 = driver
+                .events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    RecordedEvent::Sleep(d) => Some(d.as_millis() as u64),
+                    _ => None,
+                })
+                .sum();
+            let estimated_ms = estimate_typing_timeout_ms(sample_150, pace);
+            assert!(
+                estimated_ms > simulated_ms,
+                "expected estimate ({estimated_ms}ms) > simulated ({simulated_ms}ms) for {pace:?}"
+            );
+        }
     }
 }

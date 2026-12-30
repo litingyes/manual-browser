@@ -24,6 +24,8 @@ const INTERACTIVE_ROLES: &[&str] = &[
     "switch",
     "tab",
     "menuitem",
+    "menuitemradio",
+    "menuitemcheckbox",
     "option",
     "slider",
     "spinbutton",
@@ -688,9 +690,15 @@ pub async fn collect_page_signals(
     Ok(PageSignals { urls, ax_texts })
 }
 
-const LANDMARK_ROLES: &[&str] = &[
+const OVERLAY_LANDMARK_ROLES: &[&str] = &[
     "dialog",
     "alertdialog",
+    "menuitem",
+    "menuitemradio",
+    "menuitemcheckbox",
+];
+
+const PRIMARY_LANDMARK_ROLES: &[&str] = &[
     "heading",
     "button",
     "link",
@@ -698,46 +706,49 @@ const LANDMARK_ROLES: &[&str] = &[
     "textbox",
     "searchbox",
     "combobox",
-    "menuitem",
+    "switch",
 ];
 
-/// Extracts compact `(role, name)` landmarks from a raw AX tree without reading input `value`.
+/// Extracts compact `(role, name)` landmarks from a raw AX tree without reading input `value`,
+/// prioritizing overlay/portal dialogs and menu items ahead of primary page controls.
 pub fn extract_landmarks_from_ax(raw: &Value, max: usize) -> Vec<ExploreLandmark> {
     let Some(nodes) = raw.get("nodes").and_then(Value::as_array) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for item in nodes {
-        if item
-            .get("ignored")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        let Some(role) = ax_value_string(item.get("role")) else {
-            continue;
-        };
-        let role_lower = role.to_ascii_lowercase();
-        if !LANDMARK_ROLES.contains(&role_lower.as_str()) {
-            continue;
-        }
-        let Some(name) = ax_value_string(item.get("name")) else {
-            continue;
-        };
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lm = ExploreLandmark {
-            role: role_lower,
-            name: trimmed.to_string(),
-        };
-        if seen.insert(lm.clone()) {
-            out.push(lm);
+    for allowed_roles in [OVERLAY_LANDMARK_ROLES, PRIMARY_LANDMARK_ROLES] {
+        for item in nodes {
             if out.len() >= max {
-                break;
+                return out;
+            }
+            if item
+                .get("ignored")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Some(role) = ax_value_string(item.get("role")) else {
+                continue;
+            };
+            let role_lower = role.to_ascii_lowercase();
+            if !allowed_roles.contains(&role_lower.as_str()) {
+                continue;
+            }
+            let Some(name) = ax_value_string(item.get("name")) else {
+                continue;
+            };
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lm = ExploreLandmark {
+                role: role_lower,
+                name: trimmed.to_string(),
+            };
+            if seen.insert(lm.clone()) {
+                out.push(lm);
             }
         }
     }
@@ -2249,5 +2260,70 @@ mod tests {
         assert!(!obj.contains_key("observed_urls"));
         assert!(!obj.contains_key("observed_ax_texts"));
         assert_eq!(obj.len(), 8);
+    }
+
+    #[test]
+    fn test_extract_landmarks_prioritizes_portal_overlays_and_menu_roles() {
+        let mut nodes: Vec<Value> = (0..50)
+            .map(|i| {
+                serde_json::json!({
+                    "ignored": false,
+                    "role": { "value": "button" },
+                    "name": { "value": format!("Background {i}") }
+                })
+            })
+            .collect();
+        nodes.push(serde_json::json!({
+            "ignored": false,
+            "role": { "value": "dialog" },
+            "name": { "value": "Export settings" }
+        }));
+        nodes.push(serde_json::json!({
+            "ignored": false,
+            "role": { "value": "menuitem" },
+            "name": { "value": "Delete" }
+        }));
+        nodes.push(serde_json::json!({
+            "ignored": false,
+            "role": { "value": "menuitemradio" },
+            "name": { "value": "4K" }
+        }));
+        nodes.push(serde_json::json!({
+            "ignored": false,
+            "role": { "value": "menuitemcheckbox" },
+            "name": { "value": "Include audio" }
+        }));
+        let raw = serde_json::json!({ "nodes": nodes });
+
+        let landmarks = extract_landmarks_from_ax(&raw, MAX_CAPTURE_LANDMARKS);
+        assert_eq!(landmarks.len(), MAX_CAPTURE_LANDMARKS);
+        assert!(landmarks.contains(&ExploreLandmark {
+            role: "dialog".to_string(),
+            name: "Export settings".to_string(),
+        }));
+        assert!(landmarks.contains(&ExploreLandmark {
+            role: "menuitem".to_string(),
+            name: "Delete".to_string(),
+        }));
+        assert!(landmarks.contains(&ExploreLandmark {
+            role: "menuitemradio".to_string(),
+            name: "4K".to_string(),
+        }));
+        assert!(landmarks.contains(&ExploreLandmark {
+            role: "menuitemcheckbox".to_string(),
+            name: "Include audio".to_string(),
+        }));
+
+        let interactive = extract_interactive_elements_from_ax(&raw);
+        assert!(
+            interactive
+                .iter()
+                .any(|e| e.role == "menuitemradio" && e.name == "4K")
+        );
+        assert!(
+            interactive
+                .iter()
+                .any(|e| e.role == "menuitemcheckbox" && e.name == "Include audio")
+        );
     }
 }
