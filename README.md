@@ -9,7 +9,7 @@
 
 > **Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome.**
 
-[English Docs](https://manual-browser.vercel.app/) · [简体中文文档](https://manual-browser.vercel.app/zh/) · [CLI Reference](https://manual-browser.vercel.app/reference/cli) · [Changelog](https://manual-browser.vercel.app/changelog)
+[English Docs](https://manual-browser.litingyes.workers.dev/) · [简体中文文档](https://manual-browser.litingyes.workers.dev/zh/) · [CLI Reference](https://manual-browser.litingyes.workers.dev/reference/cli) · [Changelog](https://manual-browser.litingyes.workers.dev/changelog)
 
 `manual-browser` (short alias `mb`) is a Rust CLI and persistent session daemon that drives your real local Google Chrome over a clean Chrome DevTools Protocol (CDP) client—combining natural L1 motor kinematics, L2 cognitive reading dwell, and compact `@eN` accessibility snapshots without `Runtime.enable` or page script injection.
 
@@ -112,24 +112,24 @@ Read operations (`snapshot`, `get`, `screenshot --annotate`, `status`, `tab list
   <img alt="manual-browser System Architecture & Clean CDP Boundary" src="./docs/public/diagrams/en/system-architecture-light.svg">
 </picture>
 
-*Process boundaries connecting the CLI client, persistent session daemon (`__daemon`), declarative Site Preset & Handoff boundary (`src/preset`), clean CDP gate (8 allowed domains, zero `Runtime.*`), local state directory, and owned Chrome tabs. [Open interactive diagram ↗](https://manual-browser.vercel.app/diagrams/en/system-architecture.html)*
+*Process boundaries connecting the CLI client, persistent session daemon (`__daemon`), declarative Site Preset & Handoff boundary (`src/preset`), clean CDP gate (8 allowed domains, zero `Runtime.*`), local state directory, and owned Chrome tabs. [Open interactive diagram ↗](https://manual-browser.litingyes.workers.dev/diagrams/en/system-architecture.html)*
 
 ---
 
 ## Documentation
 
-Published online at https://manual-browser.vercel.app/:
+Published online at https://manual-browser.litingyes.workers.dev/:
 
-- [Documentation Home (English)](https://manual-browser.vercel.app/)
-- [Getting Started](https://manual-browser.vercel.app/guide/getting-started)
-- [Chrome Profiles & Tabs](https://manual-browser.vercel.app/guide/chrome-profiles)
-- [Site Presets](https://manual-browser.vercel.app/guide/site-presets)
-- [Human Pacing Engine](https://manual-browser.vercel.app/guide/human-pacing)
-- [AI Agent Workflows](https://manual-browser.vercel.app/guide/ai-agents)
-- [CLI Reference & Error Codes](https://manual-browser.vercel.app/reference/cli)
-- [Architecture & Clean CDP](https://manual-browser.vercel.app/reference/architecture)
-- [Changelog](https://manual-browser.vercel.app/changelog)
-- [简体中文文档](https://manual-browser.vercel.app/zh/)
+- [Documentation Home (English)](https://manual-browser.litingyes.workers.dev/)
+- [Getting Started](https://manual-browser.litingyes.workers.dev/guide/getting-started)
+- [Chrome Profiles & Tabs](https://manual-browser.litingyes.workers.dev/guide/chrome-profiles)
+- [Site Presets](https://manual-browser.litingyes.workers.dev/guide/site-presets)
+- [Human Pacing Engine](https://manual-browser.litingyes.workers.dev/guide/human-pacing)
+- [AI Agent Workflows](https://manual-browser.litingyes.workers.dev/guide/ai-agents)
+- [CLI Reference & Error Codes](https://manual-browser.litingyes.workers.dev/reference/cli)
+- [Architecture & Clean CDP](https://manual-browser.litingyes.workers.dev/reference/architecture)
+- [Changelog](https://manual-browser.litingyes.workers.dev/changelog)
+- [简体中文文档](https://manual-browser.litingyes.workers.dev/zh/)
 
 ### Local Docs Preview
 

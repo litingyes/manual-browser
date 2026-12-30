@@ -5,7 +5,7 @@ description: Use when preparing, tagging, or publishing a new version of manual-
 
 # Releasing manual-browser
 
-Pre-flight checklist before tagging `vX.Y.Z`. Pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds 5 targets, publishes npm and crates.io via OIDC trusted publishing, and creates the GitHub Release (VitePress docs deploy via Vercel from `release`).
+Pre-flight checklist before tagging `vX.Y.Z`. Pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds 5 targets, publishes npm and crates.io via OIDC trusted publishing, and creates the GitHub Release (VitePress docs deploy to Cloudflare Workers via `pnpm run docs:build && npx wrangler deploy`, while `vercel.json` redirects `vercel.app` traffic).
 
 ## Pre-flight Checklist
 
@@ -74,7 +74,7 @@ Pre-flight checklist before tagging `vX.Y.Z`. Pushing a `v*` tag triggers `.gith
 | "Just run `generate-changelog.mjs --update` to save time" | Drops multi-fix commit bodies and skips `CHANGELOG.zh-CN.md`. Curate both files manually. |
 | "Skip `Cargo.lock` because it's a tiny version bump" | `release.yml` runs `--locked` for test, package, build, and publish — it fails immediately. |
 | "Only bump `packages/npm/manual-browser/package.json`" | Leaves 5 platform packages and `optionalDependencies` out of sync. Always run `pnpm run sync:npm`. |
-| "Push tag before pushing `release` branch" | Always push `origin release` first so `release.yml` and Vercel see the commit on `release`. |
+| "Push tag before pushing `release` branch" | Always push `origin release` first so `release.yml` sees the commit on `release` (and deploy updated docs to Cloudflare Workers via `npx wrangler deploy`). |
 | "Skip `skills/core.md` / `docs:build` for a bugfix" | Verify CLI flags/error codes didn't drift and run `pnpm run docs:build` because `CHANGELOG*.md` drives the VitePress data loader. |
 | "Put project agent skills in `skills/`" | `skills/**` is embedded into the Rust crate. Put agent skills in `.agents/skills/`. |
 | "Skip local gates because CI will catch errors" | Tagging a broken commit burns a release run and requires moving/re-cutting tags. |

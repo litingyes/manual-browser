@@ -20,7 +20,7 @@ export default defineConfig({
         content: 'Human-paced CLI for AI agents on your local Chrome. Pure CDP, zero Runtime.enable, zero DOM injection.',
       },
     ],
-    ['meta', { property: 'og:image', content: 'https://manual-browser.vercel.app/media/manual-browser-promo-poster.jpg' }],
+    ['meta', { property: 'og:image', content: 'https://manual-browser.litingyes.workers.dev/media/manual-browser-promo-poster.jpg' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     ['meta', { name: 'twitter:title', content: 'manual-browser — Browser automation that acts manual.' }],
     [
@@ -30,7 +30,7 @@ export default defineConfig({
         content: 'Human-paced CLI for AI agents on your local Chrome. Pure CDP, zero Runtime.enable, zero DOM injection.',
       },
     ],
-    ['meta', { name: 'twitter:image', content: 'https://manual-browser.vercel.app/media/manual-browser-promo-poster.jpg' }],
+    ['meta', { name: 'twitter:image', content: 'https://manual-browser.litingyes.workers.dev/media/manual-browser-promo-poster.jpg' }],
   ],
 
   themeConfig: {

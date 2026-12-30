@@ -69,8 +69,8 @@ const playAriaLabel = computed(() =>
 
 const captionText = computed(() =>
   isZh.value
-    ? '视频中所有网页画面与 @eN 标注图均由 manual-browser 实时驱动 manual-browser.vercel.app 采集生成。'
-    : 'Every browser frame and @eN annotation in this demo was captured live by manual-browser driving manual-browser.vercel.app.',
+    ? '视频中所有网页画面与 @eN 标注图均由 manual-browser 实时驱动本官网采集生成。'
+    : 'Every browser frame and @eN annotation in this demo was captured live by manual-browser driving this docs site.',
 )
 
 const openLinkLabel = computed(() => (isZh.value ? '新标签打开 MP4 ↗' : 'Open MP4 ↗'))
