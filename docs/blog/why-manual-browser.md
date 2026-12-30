@@ -127,9 +127,9 @@ So here are the clear boundaries:
 
 Part 1 stayed high-level on purpose. The next three posts unpack each pillar with concrete architecture notes and tradeoffs:
 
-- **Part 2 (Coming soon):** *The Clean CDP Boundary* — why we refuse `Runtime.enable` and script injection, and how offscreen `@eN` annotation works.
-- **Part 3 (Coming soon):** *Modeling a Human Hand and Mind* — Minimum-Jerk trajectories, Fitts's Law, LogNormal typing, and the 3-state attention HMM.
-- **Part 4 (Coming soon):** *Real Chrome 144+, Owned-Tab Isolation, and Cross-Origin OOPIFs* — reusing your login state safely and verifying targets across frames.
+- **Part 2:** [The Clean CDP Boundary](/blog/clean-cdp-boundary) — why we refuse `Runtime.enable` and script injection, and how offscreen `@eN` annotation works.
+- **Part 3:** [Modeling a Human Hand and Mind](/blog/human-pacing-engine) — Minimum-Jerk trajectories, Fitts's Law, LogNormal typing, and the 3-state attention HMM.
+- **Part 4:** [Real Chrome 144+, Owned-Tab Isolation, and Cross-Origin OOPIFs](/blog/chrome-profiles-and-oopif) — reusing your login state safely and verifying targets across frames.
 
 If you want to try it locally right now:
 

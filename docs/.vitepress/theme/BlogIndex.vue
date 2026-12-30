@@ -26,7 +26,7 @@ const copy = computed(() =>
           '关于 manual-browser 的设计随笔、洁净 CDP 边界、拟人节奏建模与本地 Chrome 工程实践。',
         publishedHeading: '最新文章',
         roadmapHeading: '系列连载路线',
-        roadmapIntro: '计划用四篇文章，把「为什么做」到「怎么落到代码」讲透。',
+        roadmapIntro: '用四篇文章，把「为什么做」到「怎么落到代码」讲透。',
         publishedStatus: '已发布',
         plannedStatus: '规划中',
         readCta: '阅读全文 →',
