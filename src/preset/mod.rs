@@ -1,9 +1,16 @@
+pub mod draft;
+pub mod explore;
 pub mod ledger;
 pub mod loader;
 pub mod matcher;
 pub mod policy;
 pub mod schema;
 
+pub use draft::{init_preset_dir, synthesize_draft_from_journal, CreatedPresetFiles};
+pub use explore::{
+    explore_journal_path, read_explore_journal, redact_url_for_explore, summarize_journal,
+    ExploreEvent, ExploreRecorder, ExploreSummary, HostCount, InteractionSummary, RouteEntry,
+};
 pub use ledger::{LedgerCheckOutcome, LedgerScope, LedgerUsage, PresetLedger};
 pub use loader::{
     discover_presets, find_project_presets_dir, load_preset_by_name, load_preset_from_dir,
