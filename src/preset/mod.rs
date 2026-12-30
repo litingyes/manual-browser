@@ -6,6 +6,7 @@ pub mod loader;
 pub mod matcher;
 pub mod meta;
 pub mod policy;
+pub mod registry;
 pub mod schema;
 pub mod verify;
 
@@ -47,6 +48,15 @@ pub use policy::{
     ActionTarget, GuardedCommandKind, HandoffState, HandoffTriggerKind, LiveAxElement,
     LiveTextSignalHit, LiveUrlSignalHit, NavPreDecision, PolicyDecision, PresetBinding,
     PresetSessionState, audit_text_signals, audit_url_signals, rule_matches_live_element,
+};
+pub use registry::{
+    ActionRuleSummary, CONNECT_TIMEOUT_SECS, DEFAULT_REGISTRY_TIMEOUT_MS, DEFAULT_REGISTRY_URL,
+    GITHUB_API_BASE, GITHUB_API_VERSION, GITHUB_RAW_BASE, HealthSummary, InstallSpec,
+    MAX_REDIRECT_HOPS, MAX_REGISTRY_TIMEOUT_MS, RegistryClient, RegistryFileEntry,
+    RegistryListItem, RegistryPresetDetail, RemoteUpdateInfo, ReportResponse, SearchQuery,
+    SearchResponse, SecurityAuditSummary, StagedInstall, check_remote_update,
+    commit_staged_install, parse_install_spec, search_presets, stage_remote_preset, submit_report,
+    validate_github_ref, validate_registry_url, validate_rev,
 };
 pub use schema::{
     parse_and_compile_preset, validate_preset_toml, AccessConfig, ActionCommand, ActionRule,
