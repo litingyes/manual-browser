@@ -120,26 +120,28 @@ function formatOrder(order: number): string {
   <Layout>
     <template #doc-before>
       <div v-if="isBlogPost" class="blog-post-header">
-        <nav class="blog-breadcrumb" :aria-label="copy.backNav">
-          <a class="blog-back-link" :href="withBase(blogIndexHref)">
-            <span aria-hidden="true">←</span>
-            <span>{{ copy.backLabel }}</span>
-          </a>
-        </nav>
+        <div class="blog-post-topbar">
+          <nav class="blog-breadcrumb" :aria-label="copy.backNav">
+            <a class="blog-back-link" :href="withBase(blogIndexHref)">
+              <span class="blog-back-arrow" aria-hidden="true">←</span>
+              <span>{{ copy.backLabel }}</span>
+            </a>
+          </nav>
 
-        <div class="blog-post-meta">
-          <span v-if="seriesOrder !== null" class="blog-series-badge">
-            {{ copy.partLabel(seriesOrder) }}
-          </span>
-          <time v-if="postDate" class="blog-meta-date" :datetime="postDate">
-            {{ postDisplayDate }}
-          </time>
-          <span v-if="readingTime" class="blog-meta-read">
-            {{ readingTime }}
-          </span>
+          <div class="blog-post-meta">
+            <span v-if="seriesOrder !== null" class="blog-series-badge">
+              {{ copy.partLabel(seriesOrder) }}
+            </span>
+            <time v-if="postDate" class="blog-meta-date" :datetime="postDate">
+              {{ postDisplayDate }}
+            </time>
+            <span v-if="readingTime" class="blog-meta-read">
+              {{ readingTime }}
+            </span>
+          </div>
         </div>
 
-        <ul v-if="tags.length" class="blog-tag-list" role="list">
+        <ul v-if="tags.length" class="blog-tag-list blog-post-tags" role="list">
           <li v-for="tag in tags" :key="tag" class="blog-tag">
             {{ tag }}
           </li>
