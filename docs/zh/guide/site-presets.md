@@ -184,7 +184,7 @@ $MANUAL_BROWSER_HOME/state/presets/<name>--<scope-hash>.json
 一旦触发人工交接，`handoff_pending` 会锁定到当前会话并持久化至 `daemon.meta.json`：
 
 - 所有写操作、导航、等待以及标签页切换/变更都会在修改任何会话状态之前立即返回 `handoff_required`（退出码 `1`，响应元数据 `meta.handoff_required: true`）。
-- 仅保留**只读检查**（`snapshot`、`get`、`screenshot`、`status`、`tab list`、`preset status`、`preset explore status`）、**清理**（`close`）与 **`manual-browser preset resume`** 可执行。
+- 仅保留**只读检查**（`snapshot`、`get`、`screenshot`、`status`、`tab list`、`preset show`、`preset explore status`）、**清理**（`close`）与 **`manual-browser preset resume`** 可执行。
 - 待用户在 Chrome 中直接完成登录/验证后，运行 `manual-browser preset resume`。守护进程会重新扫描**所有存活的自有标签页**（主帧严格检查，子帧 URL 与 AX 文本非严格检查），全部清空后才解除暂停状态。
 
 ---

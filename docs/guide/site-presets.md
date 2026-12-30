@@ -184,7 +184,7 @@ After navigation and before every write command, `manual-browser` inspects:
 When a handoff signal fires, `handoff_pending` latches on the session (and persists in `daemon.meta.json`):
 
 - Mutating commands, navigation, waits, and tab switching fail immediately with `handoff_required` (exit `1`) and `meta.handoff_required: true` — before changing session state or pace.
-- Only **inspection** (`snapshot`, `get`, `screenshot`, `status`, `tab list`, `preset status`, `preset explore status`), **cleanup** (`close`), and **`manual-browser preset resume`** remain allowed.
+- Only **inspection** (`snapshot`, `get`, `screenshot`, `status`, `tab list`, `preset show`, `preset explore status`), **cleanup** (`close`), and **`manual-browser preset resume`** remain allowed.
 - After the user completes the step in Chrome directly, run `manual-browser preset resume`. The daemon re-scans **every live owned tab** (main URL strictly; subframe URLs and AX texts non-strictly) and clears the pause only when all owned tabs are clear.
 
 ---
