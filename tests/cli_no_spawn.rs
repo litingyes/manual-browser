@@ -3,7 +3,9 @@ use std::process::Command;
 
 use serde_json::Value;
 
+#[cfg(unix)]
 use manual_browser::config::SessionId;
+#[cfg(unix)]
 use manual_browser::daemon::ipc::{ready_path, session_dir, socket_path};
 
 struct TempHome(PathBuf);

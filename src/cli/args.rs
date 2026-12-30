@@ -156,38 +156,11 @@ pub enum Commands {
         ignore_cache: bool,
     },
     /// Capture a compact accessibility-tree snapshot with `@eN` refs.
-    Snapshot {
-        /// Include only interactive elements and minimal landmark/heading context.
-        #[arg(short = 'i', long = "interactive")]
-        interactive: bool,
-        /// Return only line diffs relative to the previous snapshot.
-        #[arg(long)]
-        delta: bool,
-        /// Maximum tree depth to include.
-        #[arg(long)]
-        max_depth: Option<usize>,
-    },
+    Snapshot(SnapshotArgs),
     /// Read page or element metadata with zero artificial delay.
-    Get {
-        /// Property to inspect (`url`, `title`, `text`, `value`, `attr`, `box`).
-        #[arg(value_enum)]
-        kind: GetKindArg,
-        /// Target element ref (e.g. `@e1`) for element-scoped properties.
-        ref_id: Option<String>,
-        /// Attribute name when `kind` is `attr`.
-        attr: Option<String>,
-    },
+    Get(GetArgs),
     /// Capture a viewport or full-page PNG screenshot without DOM injection.
-    Screenshot {
-        /// Optional destination PNG path; defaults to `$MANUAL_BROWSER_HOME/screenshots/...`.
-        path: Option<PathBuf>,
-        /// Capture beyond the current viewport.
-        #[arg(long)]
-        full_page: bool,
-        /// Draw offscreen `@eN` bounding boxes and labels directly onto the PNG buffer.
-        #[arg(long)]
-        annotate: bool,
-    },
+    Screenshot(ScreenshotArgs),
     /// Move smoothly to `@ref`, verify visibility/occlusion, and left-click.
     Click {
         /// Target element ref (e.g. `@e1`).
@@ -204,34 +177,16 @@ pub enum Commands {
         ref_id: String,
     },
     /// Click `@ref`, select all, clear, and human-type text.
-    Fill {
-        /// Target element ref (e.g. `@e1`).
-        ref_id: String,
-        /// Replacement text to enter.
-        #[arg(allow_hyphen_values = true)]
-        text: String,
-    },
+    Fill(FillArgs),
     /// Click `@ref` and append text using human typing cadence.
-    Type {
-        /// Target element ref (e.g. `@e1`).
-        ref_id: String,
-        /// Text to append.
-        #[arg(allow_hyphen_values = true)]
-        text: String,
-    },
+    Type(TypeArgs),
     /// Press a key or modifier chord (e.g. `Enter`, `Control+a`).
     Press {
         /// Key name or chord.
         key: String,
     },
     /// Emit pulsed mouse wheel scroll bursts.
-    Scroll {
-        /// Scroll direction.
-        #[arg(value_enum)]
-        direction: ScrollDirectionArg,
-        /// Distance in CSS pixels (defaults to 500).
-        px: Option<f64>,
-    },
+    Scroll(ScrollArgs),
     /// Wait for a fixed duration in milliseconds or until text appears in the AX tree.
     Wait(WaitArgs),
     /// Manage tabs owned by this session.
@@ -242,14 +197,7 @@ pub enum Commands {
     /// Inspect active session daemon state.
     Status,
     /// Close the current session (or all active sessions with `--all`).
-    Close {
-        /// Close all active sessions under `$MANUAL_BROWSER_HOME`.
-        #[arg(long)]
-        all: bool,
-        /// Keep owned tabs open when detaching from externally owned Chrome.
-        #[arg(long)]
-        keep_tab: bool,
-    },
+    Close(CloseArgs),
     /// Diagnose local Chrome binary, remote debugging status, home directory, and active sessions.
     Doctor,
     /// Inspect embedded version-matched agent skill documents.
@@ -264,18 +212,94 @@ pub enum Commands {
     },
     /// Internal detached daemon entry point.
     #[command(name = "__daemon", hide = true)]
-    Daemon {
-        /// Idle shutdown timeout in seconds (0 disables idle shutdown).
-        #[arg(
-            long,
-            env = "MANUAL_BROWSER_IDLE_TIMEOUT_SECS",
-            default_value_t = DEFAULT_IDLE_TIMEOUT_SECS
-        )]
-        idle_timeout_secs: u64,
-        /// Optional resolved project presets directory passed by the CLI launcher.
-        #[arg(long, hide = true)]
-        project_presets_dir: Option<PathBuf>,
-    },
+    Daemon(DaemonArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SnapshotArgs {
+    /// Include only interactive elements and minimal landmark/heading context.
+    #[arg(short = 'i', long = "interactive")]
+    pub interactive: bool,
+    /// Return only line diffs relative to the previous snapshot.
+    #[arg(long)]
+    pub delta: bool,
+    /// Maximum tree depth to include.
+    #[arg(long)]
+    pub max_depth: Option<usize>,
+}
+
+#[derive(Debug, Args)]
+pub struct GetArgs {
+    /// Property to inspect (`url`, `title`, `text`, `value`, `attr`, `box`).
+    #[arg(value_enum)]
+    pub kind: GetKindArg,
+    /// Target element ref (e.g. `@e1`) for element-scoped properties.
+    pub ref_id: Option<String>,
+    /// Attribute name when `kind` is `attr`.
+    pub attr: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ScreenshotArgs {
+    /// Optional destination PNG path; defaults to `$MANUAL_BROWSER_HOME/screenshots/...`.
+    pub path: Option<PathBuf>,
+    /// Capture beyond the current viewport.
+    #[arg(long)]
+    pub full_page: bool,
+    /// Draw offscreen `@eN` bounding boxes and labels directly onto the PNG buffer.
+    #[arg(long)]
+    pub annotate: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct FillArgs {
+    /// Target element ref (e.g. `@e1`).
+    pub ref_id: String,
+    /// Replacement text to enter.
+    #[arg(allow_hyphen_values = true)]
+    pub text: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TypeArgs {
+    /// Target element ref (e.g. `@e1`).
+    pub ref_id: String,
+    /// Text to append.
+    #[arg(allow_hyphen_values = true)]
+    pub text: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ScrollArgs {
+    /// Scroll direction.
+    #[arg(value_enum)]
+    pub direction: ScrollDirectionArg,
+    /// Distance in CSS pixels (defaults to 500).
+    pub px: Option<f64>,
+}
+
+#[derive(Debug, Args)]
+pub struct CloseArgs {
+    /// Close all active sessions under `$MANUAL_BROWSER_HOME`.
+    #[arg(long)]
+    pub all: bool,
+    /// Keep owned tabs open when detaching from externally owned Chrome.
+    #[arg(long)]
+    pub keep_tab: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    /// Idle shutdown timeout in seconds (0 disables idle shutdown).
+    #[arg(
+        long,
+        env = "MANUAL_BROWSER_IDLE_TIMEOUT_SECS",
+        default_value_t = DEFAULT_IDLE_TIMEOUT_SECS
+    )]
+    pub idle_timeout_secs: u64,
+    /// Optional resolved project presets directory passed by the CLI launcher.
+    #[arg(long, hide = true)]
+    pub project_presets_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -334,41 +358,14 @@ pub enum PresetCommand {
         name: String,
     },
     /// Initialize a new starter site preset (`preset.toml` + `guide.md`).
-    Init {
-        /// Preset name (`^[a-z0-9][a-z0-9_-]{0,63}$`).
-        name: String,
-        /// Primary target domain (defaults to `example.com`).
-        #[arg(long)]
-        domain: Option<String>,
-        /// Write into `<repo>/.manual-browser/presets/<name>`.
-        #[arg(long)]
-        project: bool,
-        /// Write into `$MANUAL_BROWSER_HOME/presets/<name>`.
-        #[arg(long)]
-        user: bool,
-        /// Overwrite an existing preset directory.
-        #[arg(long)]
-        force: bool,
-        /// Also generate a starter `meta.toml` for community sharing.
-        #[arg(long)]
-        with_meta: bool,
-    },
+    Init(PresetInitArgs),
     /// Validate one preset or all discovered presets (`preset.toml` schema & rules).
     Validate {
         /// Optional preset name; omit to validate all discovered presets.
         name: Option<String>,
     },
     /// Verify package structure, privacy/security lint rules, and optionally live page matches.
-    Verify {
-        /// Optional preset name; required when `--live` is specified.
-        name: Option<String>,
-        /// Audit `domains`, handoff signals, and `[[action_rules]]` against the active live tab.
-        #[arg(long)]
-        live: bool,
-        /// Enforce community CI rules (required `meta.toml`, required guide headings, zero PII/paths).
-        #[arg(long)]
-        strict: bool,
-    },
+    Verify(PresetVerifyArgs),
     /// Re-check all owned tabs and resume after a manual `handoff_required` pause.
     Resume,
     /// Control exploration journal recording or summarize an existing journal.
@@ -377,128 +374,179 @@ pub enum PresetCommand {
         action: PresetExploreCommand,
     },
     /// Synthesize a draft preset from a recorded exploration journal.
-    Draft {
-        /// Preset name (`^[a-z0-9][a-z0-9_-]{0,63}$`).
-        name: String,
-        /// Source session whose explore journal is summarized (defaults to `--session`).
-        #[arg(long)]
-        from_session: Option<String>,
-        /// Write into `<repo>/.manual-browser/presets/<name>`.
-        #[arg(long)]
-        project: bool,
-        /// Write into `$MANUAL_BROWSER_HOME/presets/<name>`.
-        #[arg(long)]
-        user: bool,
-        /// Overwrite an existing preset directory.
-        #[arg(long)]
-        force: bool,
-        /// Also generate a starter `meta.toml` for community sharing.
-        #[arg(long)]
-        with_meta: bool,
-    },
+    Draft(PresetDraftArgs),
     /// Search presets in the GitHub-backed community Registry.
-    Search {
-        /// Optional search keyword (name, description, or domain).
-        query: Option<String>,
-        /// Filter by target domain.
-        #[arg(long)]
-        domain: Option<String>,
-        /// Filter by tag slug.
-        #[arg(long)]
-        tag: Option<String>,
-        /// Filter by community health status.
-        #[arg(long, value_enum)]
-        status: Option<HealthStatusArg>,
-        /// Override community Registry base URL.
-        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
-        registry: Option<String>,
-        /// Maximum number of results (1..=100).
-        #[arg(long, default_value_t = 20)]
-        limit: u32,
-    },
+    Search(PresetSearchArgs),
     /// Install a preset from the community Registry (`<name>[@<rev>]`) or `github:<owner>/<repo>[/<subdir>][@<ref>]`.
-    Install {
-        /// Install specification (Registry name or `github:` URL spec).
-        spec: String,
-        /// Verify local target name equals remote `preset.toml` name (does not rename).
-        #[arg(long = "as")]
-        as_name: Option<String>,
-        /// Install into `<repo>/.manual-browser/presets/`.
-        #[arg(long)]
-        project: bool,
-        /// Install into `$MANUAL_BROWSER_HOME/presets/`.
-        #[arg(long)]
-        user: bool,
-        /// Override community Registry base URL.
-        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
-        registry: Option<String>,
-        /// Confirm security audit summary without interactive prompt (required in non-TTY).
-        #[arg(long)]
-        yes: bool,
-        /// Download, validate, lint, and show security summary without installing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Replace an existing preset directory or override `min_cli_version`.
-        #[arg(long)]
-        force: bool,
-    },
+    Install(PresetInstallArgs),
     /// Check and update externally installed presets from their upstream source.
-    Update {
-        /// Installed preset name to update (mutually exclusive with `--all`).
-        name: Option<String>,
-        /// Update all externally installed presets across discovered roots.
-        #[arg(long)]
-        all: bool,
-        /// Restrict lookup to `<repo>/.manual-browser/presets/`.
-        #[arg(long)]
-        project: bool,
-        /// Restrict lookup to `$MANUAL_BROWSER_HOME/presets/`.
-        #[arg(long)]
-        user: bool,
-        /// Override community Registry base URL.
-        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
-        registry: Option<String>,
-        /// Confirm update summary without interactive prompt (required in non-TTY).
-        #[arg(long)]
-        yes: bool,
-        /// Overwrite local edits or override `min_cli_version`.
-        #[arg(long)]
-        force: bool,
-    },
+    Update(PresetUpdateArgs),
     /// Remove a local or installed preset directory (retains rolling budget ledgers).
-    Remove {
-        /// Preset name to remove.
-        name: String,
-        /// Remove from `<repo>/.manual-browser/presets/`.
-        #[arg(long)]
-        project: bool,
-        /// Remove from `$MANUAL_BROWSER_HOME/presets/`.
-        #[arg(long)]
-        user: bool,
-        /// Confirm removal without interactive prompt (required in non-TTY).
-        #[arg(long)]
-        yes: bool,
-    },
+    Remove(PresetRemoveArgs),
     /// Submit a `working` or `broken` health report for a community preset.
-    Report {
-        /// Preset name in the community Registry.
-        name: String,
-        /// Reported health status (`working` or `broken`).
-        #[arg(long, value_enum)]
-        status: ReportStatusArg,
-        /// Failure reason (required when `--status broken`, forbidden when `working`).
-        #[arg(long, value_enum)]
-        reason: Option<ReportReasonArg>,
-        /// Optional sanitized note describing what changed (<= 500 chars, no secrets/PII).
-        #[arg(long)]
-        note: Option<String>,
-        /// Override community Registry base URL.
-        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
-        registry: Option<String>,
-        /// Registry bearer auth token (falls back to `MANUAL_BROWSER_REGISTRY_TOKEN`).
-        #[arg(long, env = "MANUAL_BROWSER_REGISTRY_TOKEN")]
-        token: Option<String>,
-    },
+    Report(PresetReportArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PresetInitArgs {
+    /// Preset name (`^[a-z0-9][a-z0-9_-]{0,63}$`).
+    pub name: String,
+    /// Primary target domain (defaults to `example.com`).
+    #[arg(long)]
+    pub domain: Option<String>,
+    /// Write into `<repo>/.manual-browser/presets/<name>`.
+    #[arg(long)]
+    pub project: bool,
+    /// Write into `$MANUAL_BROWSER_HOME/presets/<name>`.
+    #[arg(long)]
+    pub user: bool,
+    /// Overwrite an existing preset directory.
+    #[arg(long)]
+    pub force: bool,
+    /// Also generate a starter `meta.toml` for community sharing.
+    #[arg(long)]
+    pub with_meta: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PresetVerifyArgs {
+    /// Optional preset name; required when `--live` is specified.
+    pub name: Option<String>,
+    /// Audit `domains`, handoff signals, and `[[action_rules]]` against the active live tab.
+    #[arg(long)]
+    pub live: bool,
+    /// Enforce community CI rules (required `meta.toml`, required guide headings, zero PII/paths).
+    #[arg(long)]
+    pub strict: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PresetDraftArgs {
+    /// Preset name (`^[a-z0-9][a-z0-9_-]{0,63}$`).
+    pub name: String,
+    /// Source session whose explore journal is summarized (defaults to `--session`).
+    #[arg(long)]
+    pub from_session: Option<String>,
+    /// Write into `<repo>/.manual-browser/presets/<name>`.
+    #[arg(long)]
+    pub project: bool,
+    /// Write into `$MANUAL_BROWSER_HOME/presets/<name>`.
+    #[arg(long)]
+    pub user: bool,
+    /// Overwrite an existing preset directory.
+    #[arg(long)]
+    pub force: bool,
+    /// Also generate a starter `meta.toml` for community sharing.
+    #[arg(long)]
+    pub with_meta: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PresetSearchArgs {
+    /// Optional search keyword (name, description, or domain).
+    pub query: Option<String>,
+    /// Filter by target domain.
+    #[arg(long)]
+    pub domain: Option<String>,
+    /// Filter by tag slug.
+    #[arg(long)]
+    pub tag: Option<String>,
+    /// Filter by community health status.
+    #[arg(long, value_enum)]
+    pub status: Option<HealthStatusArg>,
+    /// Override community Registry base URL.
+    #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
+    pub registry: Option<String>,
+    /// Maximum number of results (1..=100).
+    #[arg(long, default_value_t = 20)]
+    pub limit: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct PresetInstallArgs {
+    /// Install specification (Registry name or `github:` URL spec).
+    pub spec: String,
+    /// Verify local target name equals remote `preset.toml` name (does not rename).
+    #[arg(long = "as")]
+    pub as_name: Option<String>,
+    /// Install into `<repo>/.manual-browser/presets/`.
+    #[arg(long)]
+    pub project: bool,
+    /// Install into `$MANUAL_BROWSER_HOME/presets/`.
+    #[arg(long)]
+    pub user: bool,
+    /// Override community Registry base URL.
+    #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
+    pub registry: Option<String>,
+    /// Confirm security audit summary without interactive prompt (required in non-TTY).
+    #[arg(long)]
+    pub yes: bool,
+    /// Download, validate, lint, and show security summary without installing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Replace an existing preset directory or override `min_cli_version`.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PresetUpdateArgs {
+    /// Installed preset name to update (mutually exclusive with `--all`).
+    pub name: Option<String>,
+    /// Update all externally installed presets across discovered roots.
+    #[arg(long)]
+    pub all: bool,
+    /// Restrict lookup to `<repo>/.manual-browser/presets/`.
+    #[arg(long)]
+    pub project: bool,
+    /// Restrict lookup to `$MANUAL_BROWSER_HOME/presets/`.
+    #[arg(long)]
+    pub user: bool,
+    /// Override community Registry base URL.
+    #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
+    pub registry: Option<String>,
+    /// Confirm update summary without interactive prompt (required in non-TTY).
+    #[arg(long)]
+    pub yes: bool,
+    /// Overwrite local edits or override `min_cli_version`.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PresetRemoveArgs {
+    /// Preset name to remove.
+    pub name: String,
+    /// Remove from `<repo>/.manual-browser/presets/`.
+    #[arg(long)]
+    pub project: bool,
+    /// Remove from `$MANUAL_BROWSER_HOME/presets/`.
+    #[arg(long)]
+    pub user: bool,
+    /// Confirm removal without interactive prompt (required in non-TTY).
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PresetReportArgs {
+    /// Preset name in the community Registry.
+    pub name: String,
+    /// Reported health status (`working` or `broken`).
+    #[arg(long, value_enum)]
+    pub status: ReportStatusArg,
+    /// Failure reason (required when `--status broken`, forbidden when `working`).
+    #[arg(long, value_enum)]
+    pub reason: Option<ReportReasonArg>,
+    /// Optional sanitized note describing what changed (<= 500 chars, no secrets/PII).
+    #[arg(long)]
+    pub note: Option<String>,
+    /// Override community Registry base URL.
+    #[arg(long, env = "MANUAL_BROWSER_REGISTRY_URL")]
+    pub registry: Option<String>,
+    /// Registry bearer auth token (falls back to `MANUAL_BROWSER_REGISTRY_TOKEN`).
+    #[arg(long, env = "MANUAL_BROWSER_REGISTRY_TOKEN")]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -666,32 +714,24 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
         Commands::Reload { ignore_cache } => DaemonCommand::Reload {
             ignore_cache: *ignore_cache,
         },
-        Commands::Snapshot {
-            interactive,
-            delta,
-            max_depth,
-        } => DaemonCommand::Snapshot {
-            interactive_only: *interactive,
-            delta: *delta,
-            max_depth: *max_depth,
+        Commands::Snapshot(args) => DaemonCommand::Snapshot {
+            interactive_only: args.interactive,
+            delta: args.delta,
+            max_depth: args.max_depth,
         },
-        Commands::Get { kind, ref_id, attr } => {
-            let kind: GetKind = (*kind).into();
-            validate_get_args(kind, ref_id.as_deref(), attr.as_deref())?;
+        Commands::Get(args) => {
+            let kind: GetKind = args.kind.into();
+            validate_get_args(kind, args.ref_id.as_deref(), args.attr.as_deref())?;
             DaemonCommand::Get {
                 kind,
-                ref_id: ref_id.clone(),
-                attr: attr.clone(),
+                ref_id: args.ref_id.clone(),
+                attr: args.attr.clone(),
             }
         }
-        Commands::Screenshot {
-            path,
-            full_page,
-            annotate,
-        } => DaemonCommand::Screenshot {
-            path: path.clone(),
-            full_page: *full_page,
-            annotate: *annotate,
+        Commands::Screenshot(args) => DaemonCommand::Screenshot {
+            path: args.path.clone(),
+            full_page: args.full_page,
+            annotate: args.annotate,
         },
         Commands::Click { ref_id } => DaemonCommand::Click {
             ref_id: ref_id.clone(),
@@ -702,18 +742,18 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
         Commands::Hover { ref_id } => DaemonCommand::Hover {
             ref_id: ref_id.clone(),
         },
-        Commands::Fill { ref_id, text } => DaemonCommand::Fill {
-            ref_id: ref_id.clone(),
-            text: text.clone(),
+        Commands::Fill(args) => DaemonCommand::Fill {
+            ref_id: args.ref_id.clone(),
+            text: args.text.clone(),
         },
-        Commands::Type { ref_id, text } => DaemonCommand::Type {
-            ref_id: ref_id.clone(),
-            text: text.clone(),
+        Commands::Type(args) => DaemonCommand::Type {
+            ref_id: args.ref_id.clone(),
+            text: args.text.clone(),
         },
         Commands::Press { key } => DaemonCommand::Press { key: key.clone() },
-        Commands::Scroll { direction, px } => {
-            if let Some(val) = px {
-                if !val.is_finite() || *val < 0.0 || *val > MAX_SCROLL_DISTANCE_PX {
+        Commands::Scroll(args) => {
+            if let Some(val) = args.px {
+                if !val.is_finite() || val < 0.0 || val > MAX_SCROLL_DISTANCE_PX {
                     return Err(AppError::new(
                         ErrorCode::InvalidArgs,
                         format!(
@@ -723,8 +763,8 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
                 }
             }
             DaemonCommand::Scroll {
-                direction: (*direction).into(),
-                px: *px,
+                direction: args.direction.into(),
+                px: args.px,
             }
         }
         Commands::Wait(args) => match (args.ms, args.text.as_deref()) {
@@ -772,9 +812,9 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
             },
         },
         Commands::Status => DaemonCommand::Status,
-        Commands::Close { all, keep_tab } => {
-            if *all {
-                if *keep_tab {
+        Commands::Close(args) => {
+            if args.all {
+                if args.keep_tab {
                     return Err(AppError::new(
                         ErrorCode::InvalidArgs,
                         "`--keep-tab` cannot be combined with `--all`",
@@ -783,26 +823,29 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
                 return Ok(None);
             }
             DaemonCommand::Close {
-                keep_tab: *keep_tab,
+                keep_tab: args.keep_tab,
             }
         }
         Commands::Preset { action } => match action {
-            PresetCommand::Init { project, user, .. }
-            | PresetCommand::Draft { project, user, .. }
-            | PresetCommand::Install { project, user, .. }
-            | PresetCommand::Remove { project, user, .. } => {
-                resolve_preset_target_scope(*project, *user)?;
+            PresetCommand::Init(args) => {
+                resolve_preset_target_scope(args.project, args.user)?;
                 return Ok(None);
             }
-            PresetCommand::Update {
-                name,
-                all,
-                project,
-                user,
-                ..
-            } => {
-                resolve_preset_target_scope(*project, *user)?;
-                match (name.as_deref(), *all) {
+            PresetCommand::Draft(args) => {
+                resolve_preset_target_scope(args.project, args.user)?;
+                return Ok(None);
+            }
+            PresetCommand::Install(args) => {
+                resolve_preset_target_scope(args.project, args.user)?;
+                return Ok(None);
+            }
+            PresetCommand::Remove(args) => {
+                resolve_preset_target_scope(args.project, args.user)?;
+                return Ok(None);
+            }
+            PresetCommand::Update(args) => {
+                resolve_preset_target_scope(args.project, args.user)?;
+                match (args.name.as_deref(), args.all) {
                     (Some(_), false) | (None, true) => return Ok(None),
                     (Some(_), true) => {
                         return Err(AppError::new(
@@ -818,8 +861,8 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
                     }
                 }
             }
-            PresetCommand::Verify { name, live, .. } => {
-                if *live && name.is_none() {
+            PresetCommand::Verify(args) => {
+                if args.live && args.name.is_none() {
                     return Err(AppError::new(
                         ErrorCode::InvalidArgs,
                         "`preset verify --live` requires a preset <name>",
@@ -827,16 +870,16 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
                 }
                 return Ok(None);
             }
-            PresetCommand::Search { limit, .. } => {
-                if *limit == 0 || *limit > 100 {
+            PresetCommand::Search(args) => {
+                if args.limit == 0 || args.limit > 100 {
                     return Err(AppError::new(
                         ErrorCode::InvalidArgs,
-                        format!("`--limit` must be between 1 and 100, got {limit}"),
+                        format!("`--limit` must be between 1 and 100, got {}", args.limit),
                     ));
                 }
                 return Ok(None);
             }
-            PresetCommand::Report { status, reason, .. } => match (status, reason) {
+            PresetCommand::Report(args) => match (args.status, args.reason) {
                 (ReportStatusArg::Broken, None) => {
                     return Err(AppError::new(
                         ErrorCode::InvalidArgs,
@@ -1153,10 +1196,10 @@ mod tests {
         assert!(daemon_cli.explore);
         assert!(matches!(
             daemon_cli.command,
-            Commands::Daemon {
+            Commands::Daemon(DaemonArgs {
                 project_presets_dir: Some(_),
                 ..
-            }
+            })
         ));
 
         // --project and --user are mutually exclusive (`InvalidArgs`, exit 2).
@@ -1301,5 +1344,31 @@ mod tests {
                 "expected exit 2 for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_cli_parse_fits_within_windows_1mib_stack() {
+        let handle = std::thread::Builder::new()
+            .name("win-1mib-stack".to_string())
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let status = parse_from(["manual-browser", "--json", "status"]).unwrap();
+                assert!(status.json);
+
+                let capture = parse_from([
+                    "manual-browser",
+                    "preset",
+                    "explore",
+                    "capture",
+                    "--note",
+                    "stack check",
+                ])
+                .unwrap();
+                assert!(matches!(capture.command, Commands::Preset { .. }));
+            })
+            .expect("spawn 1 MiB stack test thread");
+        handle
+            .join()
+            .expect("CLI parsing must fit within a 1 MiB stack");
     }
 }

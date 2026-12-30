@@ -106,11 +106,7 @@ async fn dispatch(cli: Cli) -> i32 {
     }
     let explicit_pace = resolve_explicit_pace(&cli);
 
-    if let Commands::Daemon {
-        idle_timeout_secs,
-        project_presets_dir,
-    } = cli.command
-    {
+    if let Commands::Daemon(daemon_args) = cli.command {
         let opts = DaemonStartOpts {
             session,
             connection_mode: effective_mode,
@@ -118,9 +114,9 @@ async fn dispatch(cli: Cli) -> i32 {
             seed: cli.seed,
             chrome_path: cli.chrome_path,
             connect_timeout_ms: cli.connect_timeout,
-            idle_timeout_secs,
+            idle_timeout_secs: daemon_args.idle_timeout_secs,
             preset: cli.preset,
-            project_presets_dir,
+            project_presets_dir: daemon_args.project_presets_dir,
             exploring: cli.explore,
         };
         return match run_daemon(opts).await {
@@ -222,10 +218,10 @@ async fn dispatch(cli: Cli) -> i32 {
                         && matches!(
                             action,
                             crate::cli::args::PresetCommand::Validate { .. }
-                                | crate::cli::args::PresetCommand::Verify { .. }
-                                | crate::cli::args::PresetCommand::Install { .. }
-                                | crate::cli::args::PresetCommand::Update { .. }
-                                | crate::cli::args::PresetCommand::Remove { .. }
+                                | crate::cli::args::PresetCommand::Verify(_)
+                                | crate::cli::args::PresetCommand::Install(_)
+                                | crate::cli::args::PresetCommand::Update(_)
+                                | crate::cli::args::PresetCommand::Remove(_)
                         )
                     {
                         if let Some(ref details) = err.details {
@@ -241,10 +237,7 @@ async fn dispatch(cli: Cli) -> i32 {
                 }
             };
         }
-        Commands::Close {
-            all: true,
-            keep_tab: false,
-        } => {
+        Commands::Close(args) if args.all && !args.keep_tab => {
             return match close_all_sessions(&home).await {
                 Ok(closed_count) => {
                     let data = json!({ "closed_count": closed_count });
@@ -275,12 +268,9 @@ async fn dispatch(cli: Cli) -> i32 {
                 }
             };
         }
-        Commands::Close {
-            all: false,
-            keep_tab,
-        } => {
+        Commands::Close(args) if !args.all => {
             let req = make_request(DaemonCommand::Close {
-                keep_tab: *keep_tab,
+                keep_tab: args.keep_tab,
             });
             return match send_without_spawn(&home, &session, &req, ipc_timeout).await {
                 Ok(Some(resp)) => emit_ipc_response(&cli.command, resp, cli.json),

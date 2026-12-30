@@ -70,13 +70,13 @@ pub fn format_human_ok(command: &Commands, data: &Value, meta: &ResponseMeta) ->
                 format!("{title} — {url}")
             }
         }
-        Commands::Snapshot { .. } => data
+        Commands::Snapshot(_) => data
             .get("text")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        Commands::Get { .. } => format_get(data),
-        Commands::Screenshot { .. } => data
+        Commands::Get(_) => format_get(data),
+        Commands::Screenshot(_) => data
             .get("path")
             .and_then(Value::as_str)
             .unwrap_or("")
@@ -84,13 +84,13 @@ pub fn format_human_ok(command: &Commands, data: &Value, meta: &ResponseMeta) ->
         Commands::Click { .. } => format_pointer_action("clicked", data),
         Commands::Dblclick { .. } => format_pointer_action("double-clicked", data),
         Commands::Hover { .. } => format_pointer_action("hovered", data),
-        Commands::Fill { .. } => format_text_action("filled", data),
-        Commands::Type { .. } => format_text_action("typed", data),
+        Commands::Fill(_) => format_text_action("filled", data),
+        Commands::Type(_) => format_text_action("typed", data),
         Commands::Press { .. } => {
             let key = data.get("key").and_then(Value::as_str).unwrap_or("");
             format!("pressed {key}")
         }
-        Commands::Scroll { .. } => {
+        Commands::Scroll(_) => {
             let dir = data.get("direction").and_then(Value::as_str).unwrap_or("");
             let px = data.get("px").and_then(Value::as_f64).unwrap_or(0.0);
             format!("scrolled {dir} {px:.0}px")
@@ -120,8 +120,8 @@ pub fn format_human_ok(command: &Commands, data: &Value, meta: &ResponseMeta) ->
             }
         },
         Commands::Status => format_status(data),
-        Commands::Close { all, .. } => {
-            if *all {
+        Commands::Close(args) => {
+            if args.all {
                 let count = data
                     .get("closed_count")
                     .and_then(Value::as_u64)
@@ -159,7 +159,7 @@ pub fn format_human_ok(command: &Commands, data: &Value, meta: &ResponseMeta) ->
                 .to_string(),
         },
         Commands::Preset { action } => format_preset(action, data),
-        Commands::Daemon { .. } => String::new(),
+        Commands::Daemon(_) => String::new(),
     }
 }
 
@@ -173,7 +173,7 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
             .unwrap_or("")
             .trim_end_matches('\n')
             .to_string(),
-        PresetCommand::Init { .. } => {
+        PresetCommand::Init(_) => {
             let name = data.get("name").and_then(Value::as_str).unwrap_or("");
             let source = data.get("source").and_then(Value::as_str).unwrap_or("");
             let toml_path = data.get("toml_path").and_then(Value::as_str).unwrap_or("");
@@ -190,7 +190,7 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
             out
         }
         PresetCommand::Validate { .. } => format_preset_validate(data),
-        PresetCommand::Verify { .. } => format_preset_verify(data),
+        PresetCommand::Verify(_) => format_preset_verify(data),
         PresetCommand::Resume => {
             let resumed = data
                 .get("resumed")
@@ -238,7 +238,7 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
             PresetExploreCommand::Capture { .. } => format_explore_capture(data),
             PresetExploreCommand::Summary { .. } => format_explore_summary(data),
         },
-        PresetCommand::Draft { .. } => {
+        PresetCommand::Draft(_) => {
             let name = data.get("name").and_then(Value::as_str).unwrap_or("");
             let source = data.get("source").and_then(Value::as_str).unwrap_or("");
             let from_session = data
@@ -262,11 +262,11 @@ fn format_preset(action: &PresetCommand, data: &Value) -> String {
             ));
             out
         }
-        PresetCommand::Search { .. } => format_preset_search(data),
-        PresetCommand::Install { .. } => format_preset_install(data),
-        PresetCommand::Update { .. } => format_preset_update(data),
-        PresetCommand::Remove { .. } => format_preset_remove(data),
-        PresetCommand::Report { .. } => format_preset_report(data),
+        PresetCommand::Search(_) => format_preset_search(data),
+        PresetCommand::Install(_) => format_preset_install(data),
+        PresetCommand::Update(_) => format_preset_update(data),
+        PresetCommand::Remove(_) => format_preset_remove(data),
+        PresetCommand::Report(_) => format_preset_report(data),
     }
 }
 
