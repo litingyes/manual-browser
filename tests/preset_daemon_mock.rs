@@ -1183,7 +1183,7 @@ async fn test_oopif_captcha_handoff_gates_tabs_wait_restart_and_verified_resume(
 schema_version = 1
 name = "gated-app"
 domains = ["gated.example.com"]
-default_pace = "natural"
+default_pace = "careful"
 
 [access]
 allow_domains = ["gated.example.com", "challenges.cloudflare.com"]
@@ -1250,7 +1250,9 @@ handoff_text_patterns = ["verify you are human"]
     assert!(snap_before.ok);
     let submit_ref = extract_ref(snap_before.data.unwrap()["text"].as_str().unwrap(), "Submit");
 
-    // Inject active OOPIF CAPTCHA iframe on owned-1.
+    // Inject active OOPIF CAPTCHA iframe on owned-1 and wait until the daemon initializes it.
+    let captcha_sid = captcha_session_id_for_target("owned-1");
+    let attach_mark = mock.recorded_methods().len();
     {
         let mut st = mock.state.lock().unwrap();
         st.targets
@@ -1263,7 +1265,7 @@ handoff_text_patterns = ["verify you are human"]
         "method": "Target.attachedToTarget",
         "sessionId": "sess-owned-1",
         "params": {
-            "sessionId": captcha_session_id_for_target("owned-1"),
+            "sessionId": captcha_sid,
             "targetInfo": {
                 "targetId": captcha_frame_id_for_target("owned-1"),
                 "type": "iframe",
@@ -1271,7 +1273,31 @@ handoff_text_patterns = ["verify you are human"]
             }
         }
     }));
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    let attach_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let status_poll = send_once(
+            &env.home_dir,
+            &session,
+            &IpcRequest::new(DaemonCommand::Status),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert!(status_poll.ok, "status poll during attach failed: {:?}", status_poll.error);
+        let initialized = mock.recorded_methods()[attach_mark..]
+            .iter()
+            .any(|(sid, method, _)| {
+                sid.as_deref() == Some(captcha_sid.as_str()) && method == "Accessibility.enable"
+            });
+        if initialized {
+            break;
+        }
+        assert!(
+            Instant::now() < attach_deadline,
+            "daemon did not ingest Target.attachedToTarget and initialize {captcha_sid} within 2s"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     // 1. wait --text aborts immediately with HandoffRequired.
     let t0 = Instant::now();
@@ -1350,14 +1376,14 @@ handoff_text_patterns = ["verify you are human"]
         ErrorCode::HandoffRequired
     );
     assert_eq!(mutating_resp.meta.exploring, None);
-    assert_eq!(mutating_resp.meta.pace, PacePreset::Natural);
+    assert_eq!(mutating_resp.meta.pace, PacePreset::Careful);
     assert!(
         !explore_journal_path(&env.home_dir, &session).exists(),
         "blocked command during handoff must not create explore journal"
     );
     let meta_during = read_meta(&env.home_dir, &session).unwrap();
     assert!(!meta_during.exploring);
-    assert_eq!(meta_during.pace, PacePreset::Natural);
+    assert_eq!(meta_during.pace, PacePreset::Careful);
     assert_eq!(meta_during.explicit_pace, None);
 
     // 4. snapshot still succeeds with handoff_required: true.
@@ -1427,7 +1453,7 @@ handoff_text_patterns = ["verify you are human"]
         ErrorCode::HandoffRequired
     );
 
-    // 7. Remove CAPTCHA OOPIF iframe -> preset resume clears handoff and click succeeds.
+    // 7. Remove CAPTCHA OOPIF iframe and wait deterministically until daemon drains the detach event.
     {
         let mut st = mock.state.lock().unwrap();
         st.targets
@@ -1440,10 +1466,37 @@ handoff_text_patterns = ["verify you are human"]
         "method": "Target.detachedFromTarget",
         "sessionId": "sess-owned-1",
         "params": {
-            "sessionId": captcha_session_id_for_target("owned-1"),
+            "sessionId": captcha_sid,
         }
     }));
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    let detach_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snap_mark = mock.recorded_methods().len();
+        let snap_poll = send_once(
+            &env.home_dir,
+            &session,
+            &IpcRequest::new(DaemonCommand::Snapshot {
+                interactive_only: true,
+                delta: false,
+                max_depth: None,
+            }),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert!(snap_poll.ok, "snapshot poll during detach failed: {:?}", snap_poll.error);
+        let queried_captcha = mock.recorded_methods()[snap_mark..]
+            .iter()
+            .any(|(sid, _, _)| sid.as_deref() == Some(captcha_sid.as_str()));
+        if !queried_captcha {
+            break;
+        }
+        assert!(
+            Instant::now() < detach_deadline,
+            "daemon did not drain Target.detachedFromTarget for {captcha_sid} within 2s"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     let ok_resume = send_once(
         &env.home_dir,
@@ -1484,6 +1537,65 @@ handoff_text_patterns = ["verify you are human"]
     .unwrap();
     assert!(click_after.ok, "click after resume failed: {:?}", click_after.error);
 
+    // 8. Verify explicit_pace persists across Shutdown { retain_target: true } + restart,
+    //    overriding preset default_pace ("careful") even when restart opts leave explicit_pace=None.
+    let mut set_pace_req = IpcRequest::new(DaemonCommand::Status);
+    set_pace_req.pace = Some(PacePreset::Brisk);
+    let set_pace_resp = send_once(&env.home_dir, &session, &set_pace_req, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(set_pace_resp.ok);
+    assert_eq!(set_pace_resp.meta.pace, PacePreset::Brisk);
+    assert_eq!(
+        read_meta(&env.home_dir, &session).unwrap().explicit_pace,
+        Some(PacePreset::Brisk)
+    );
+
+    let shut_resp2 = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Shutdown {
+            retain_target: true,
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(shut_resp2.ok);
+    handle2.await.unwrap().unwrap();
+
+    let saved_meta2 = read_meta(&env.home_dir, &session).unwrap();
+    assert_eq!(saved_meta2.explicit_pace, Some(PacePreset::Brisk));
+    assert_eq!(saved_meta2.pace, PacePreset::Brisk);
+
+    let restart_opts = start_opts(session.clone(), &mock.ws_url, Some("gated-app"));
+    assert_eq!(restart_opts.explicit_pace, None);
+    let handle3 = tokio::spawn(run_daemon(restart_opts));
+    wait_for_daemon_ready(&env.home_dir, &session).await;
+
+    let status_after_pace_restart = send_once(
+        &env.home_dir,
+        &session,
+        &IpcRequest::new(DaemonCommand::Status),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(status_after_pace_restart.ok);
+    assert_eq!(
+        status_after_pace_restart.meta.pace,
+        PacePreset::Brisk,
+        "persisted explicit_pace=brisk must override preset default_pace=careful after restart"
+    );
+    assert_eq!(
+        status_after_pace_restart.data.unwrap()["explicit_pace"],
+        json!("brisk")
+    );
+    assert_eq!(
+        read_meta(&env.home_dir, &session).unwrap().explicit_pace,
+        Some(PacePreset::Brisk)
+    );
+
     let close_resp = send_once(
         &env.home_dir,
         &session,
@@ -1493,7 +1605,7 @@ handoff_text_patterns = ["verify you are human"]
     .await
     .unwrap();
     assert!(close_resp.ok);
-    handle2.await.unwrap().unwrap();
+    handle3.await.unwrap().unwrap();
 
     assert_no_forbidden_cdp_calls(&mock);
 }
