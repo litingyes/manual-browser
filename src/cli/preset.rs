@@ -183,7 +183,10 @@ pub async fn handle_preset_show(
     ipc_timeout: Duration,
 ) -> Result<(Value, Option<ResponseMeta>), AppError> {
     let mut data = handle_preset_show_local(name, project_presets_dir, home)?;
+    status_req.command = DaemonCommand::PresetStatus;
     status_req.preset = None;
+    status_req.project_presets_dir = None;
+    status_req.explore = false;
 
     let mut live_meta = None;
     if let Ok(Some(resp)) = send_without_spawn(home, session, &status_req, ipc_timeout).await {
@@ -483,11 +486,15 @@ pub async fn dispatch_preset_command(
             PresetExploreCommand::Stop => {
                 let mut req = base_req;
                 req.command = DaemonCommand::ExploreStop;
+                req.explore = false;
                 send_explore_live(home, session, &req, ipc_timeout).await
             }
             PresetExploreCommand::Status => {
                 let mut req = base_req;
                 req.command = DaemonCommand::ExploreStatus;
+                req.preset = None;
+                req.project_presets_dir = None;
+                req.explore = false;
                 send_explore_live(home, session, &req, ipc_timeout).await
             }
         },

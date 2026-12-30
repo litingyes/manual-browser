@@ -19,7 +19,7 @@ use crate::cli::output::{
 };
 use crate::cli::preset::{PresetDispatchOutcome, dispatch_preset_command};
 use crate::cli::skills::{get_skill, list_skills};
-use crate::config::{PacePreset, resolve_home_dir};
+use crate::config::{ConnectionMode, PacePreset, resolve_home_dir};
 use crate::daemon::{
     DaemonCommand, DaemonStartOpts, IpcRequest, ResponseMeta, cleanup_dead_session,
     close_all_sessions, run_daemon, send_or_spawn, send_without_spawn,
@@ -139,15 +139,13 @@ async fn dispatch(cli: Cli) -> i32 {
     let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
 
     let make_request = |command: DaemonCommand| {
-        let mut req = IpcRequest::new(command);
-        req.pace = explicit_pace;
-        req.connection_mode = explicit_mode.clone();
-        req.seed = cli.seed;
-        req.timeout_ms = Some(cli.timeout);
-        req.preset = cli.preset.clone();
-        req.project_presets_dir = project_presets_dir.clone();
-        req.explore = cli.explore;
-        req
+        build_ipc_request(
+            &cli,
+            command,
+            explicit_pace,
+            explicit_mode.clone(),
+            project_presets_dir.as_deref(),
+        )
     };
 
     let local_meta = |elapsed_start: Instant| ResponseMeta {
@@ -189,7 +187,7 @@ async fn dispatch(cli: Cli) -> i32 {
         }
         Commands::Preset { action } => {
             let cwd_ref = cwd.as_deref().unwrap_or_else(|| std::path::Path::new("."));
-            let base_req = make_request(DaemonCommand::PresetStatus);
+            let base_req = make_request(DaemonCommand::PresetResume);
             return match dispatch_preset_command(
                 action,
                 project_presets_dir.as_deref(),
@@ -366,6 +364,30 @@ fn emit_ok(command: &Commands, data: &Value, meta: &ResponseMeta, as_json: bool)
     }
 }
 
+fn build_ipc_request(
+    cli: &Cli,
+    command: DaemonCommand,
+    explicit_pace: Option<PacePreset>,
+    explicit_mode: Option<ConnectionMode>,
+    project_presets_dir: Option<&std::path::Path>,
+) -> IpcRequest {
+    let is_read_only_status = matches!(
+        command,
+        DaemonCommand::Status | DaemonCommand::PresetStatus | DaemonCommand::ExploreStatus
+    );
+    let mut req = IpcRequest::new(command);
+    req.pace = explicit_pace;
+    req.connection_mode = explicit_mode;
+    req.seed = cli.seed;
+    req.timeout_ms = Some(cli.timeout);
+    if !is_read_only_status {
+        req.preset = cli.preset.clone();
+        req.project_presets_dir = project_presets_dir.map(std::path::Path::to_path_buf);
+        req.explore = cli.explore;
+    }
+    req
+}
+
 fn emit_error(err: &AppError, as_json: bool, meta: Option<&ResponseMeta>) {
     if as_json {
         println!("{}", format_json_err(err, meta));
@@ -376,5 +398,56 @@ fn emit_error(err: &AppError, as_json: bool, meta: Option<&ResponseMeta>) {
             }
         }
         eprintln!("{}", format_human_err(err));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_status_request_clears_preset_and_explore_fields() {
+        let cli = args::parse_from([
+            "manual-browser",
+            "--preset",
+            "google-flow",
+            "--explore",
+            "--pace",
+            "careful",
+            "--isolated",
+            "--seed",
+            "42",
+            "status",
+        ])
+        .unwrap();
+        let presets_dir = Path::new("/tmp/repo/.manual-browser/presets");
+
+        let status_req = build_ipc_request(
+            &cli,
+            DaemonCommand::Status,
+            Some(PacePreset::Careful),
+            Some(ConnectionMode::Isolated),
+            Some(presets_dir),
+        );
+        assert_eq!(status_req.preset, None);
+        assert_eq!(status_req.project_presets_dir, None);
+        assert!(!status_req.explore);
+        assert_eq!(status_req.pace, Some(PacePreset::Careful));
+        assert_eq!(status_req.connection_mode, Some(ConnectionMode::Isolated));
+        assert_eq!(status_req.seed, Some(42));
+
+        let open_req = build_ipc_request(
+            &cli,
+            DaemonCommand::Open {
+                url: "https://example.com".to_string(),
+            },
+            Some(PacePreset::Careful),
+            Some(ConnectionMode::Isolated),
+            Some(presets_dir),
+        );
+        assert_eq!(open_req.preset.as_deref(), Some("google-flow"));
+        assert_eq!(open_req.project_presets_dir.as_deref(), Some(presets_dir));
+        assert!(open_req.explore);
     }
 }
