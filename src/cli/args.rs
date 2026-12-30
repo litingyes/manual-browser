@@ -66,6 +66,14 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
+    /// Bind an explicit site preset by name (overrides host auto-matching).
+    #[arg(long, global = true, env = "MANUAL_BROWSER_PRESET")]
+    pub preset: Option<String>,
+
+    /// Record a sanitized exploration journal (`$MANUAL_BROWSER_HOME/explore/<session>.jsonl`).
+    #[arg(long, global = true)]
+    pub explore: bool,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -249,6 +257,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: SkillsCommand,
     },
+    /// Manage and inspect declarative site presets and exploration journals.
+    Preset {
+        #[command(subcommand)]
+        action: PresetCommand,
+    },
     /// Internal detached daemon entry point.
     #[command(name = "__daemon", hide = true)]
     Daemon {
@@ -259,6 +272,9 @@ pub enum Commands {
             default_value_t = DEFAULT_IDLE_TIMEOUT_SECS
         )]
         idle_timeout_secs: u64,
+        /// Optional resolved project presets directory passed by the CLI launcher.
+        #[arg(long, hide = true)]
+        project_presets_dir: Option<PathBuf>,
     },
 }
 
@@ -301,6 +317,113 @@ pub enum SkillsCommand {
         /// Skill name (e.g. `core`).
         name: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PresetCommand {
+    /// List discovered project and user-global site presets.
+    List,
+    /// Show compiled details, file paths, validation state, and live status for a preset.
+    Show {
+        /// Preset name (e.g. `my-site`).
+        name: String,
+    },
+    /// Print the `guide.md` agent playbook for a site preset.
+    Guide {
+        /// Preset name (e.g. `my-site`).
+        name: String,
+    },
+    /// Initialize a new starter site preset (`preset.toml` + `guide.md`).
+    Init {
+        /// Preset name (`^[a-z0-9][a-z0-9_-]{0,63}$`).
+        name: String,
+        /// Primary target domain (defaults to `example.com`).
+        #[arg(long)]
+        domain: Option<String>,
+        /// Write into `<repo>/.manual-browser/presets/<name>`.
+        #[arg(long)]
+        project: bool,
+        /// Write into `$MANUAL_BROWSER_HOME/presets/<name>`.
+        #[arg(long)]
+        user: bool,
+        /// Overwrite an existing preset directory.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Validate one preset or all discovered presets (`preset.toml` schema & rules).
+    Validate {
+        /// Optional preset name; omit to validate all discovered presets.
+        name: Option<String>,
+    },
+    /// Re-check all owned tabs and resume after a manual `handoff_required` pause.
+    Resume,
+    /// Control exploration journal recording or summarize an existing journal.
+    Explore {
+        #[command(subcommand)]
+        action: PresetExploreCommand,
+    },
+    /// Synthesize a draft preset from a recorded exploration journal.
+    Draft {
+        /// Preset name (`^[a-z0-9][a-z0-9_-]{0,63}$`).
+        name: String,
+        /// Source session whose explore journal is summarized (defaults to `--session`).
+        #[arg(long)]
+        from_session: Option<String>,
+        /// Write into `<repo>/.manual-browser/presets/<name>`.
+        #[arg(long)]
+        project: bool,
+        /// Write into `$MANUAL_BROWSER_HOME/presets/<name>`.
+        #[arg(long)]
+        user: bool,
+        /// Overwrite an existing preset directory.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PresetExploreCommand {
+    /// Enable exploration recording on the active session.
+    Start {
+        /// Truncate any existing exploration journal for this session first.
+        #[arg(long)]
+        fresh: bool,
+    },
+    /// Stop exploration recording on the active session.
+    Stop,
+    /// Query exploration recording status on the active session.
+    Status,
+    /// Summarize a recorded exploration journal (`$MANUAL_BROWSER_HOME/explore/<session>.jsonl`).
+    Summary {
+        /// Source session whose explore journal is summarized (defaults to `--session`).
+        #[arg(long)]
+        from_session: Option<String>,
+    },
+}
+
+/// Target root preference for `preset init` and `preset draft`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetTargetScope {
+    Auto,
+    Project,
+    User,
+}
+
+/// Validates mutually exclusive `--project` and `--user` target scope flags.
+pub fn resolve_preset_target_scope(
+    project: bool,
+    user: bool,
+) -> Result<PresetTargetScope, AppError> {
+    match (project, user) {
+        (true, true) => Err(AppError::new(
+            ErrorCode::InvalidArgs,
+            "cannot combine `--project` and `--user`",
+        )
+        .with_hint("Pass either `--project` or `--user` (or omit both for auto-selection).")),
+        (true, false) => Ok(PresetTargetScope::Project),
+        (false, true) => Ok(PresetTargetScope::User),
+        (false, false) => Ok(PresetTargetScope::Auto),
+    }
 }
 
 /// Parses CLI arguments from an arbitrary iterator.
@@ -469,6 +592,26 @@ pub fn to_daemon_command(cli: &Cli) -> Result<Option<DaemonCommand>, AppError> {
                 keep_tab: *keep_tab,
             }
         }
+        Commands::Preset { action } => match action {
+            PresetCommand::Init { project, user, .. }
+            | PresetCommand::Draft { project, user, .. } => {
+                resolve_preset_target_scope(*project, *user)?;
+                return Ok(None);
+            }
+            PresetCommand::Resume => DaemonCommand::PresetResume,
+            PresetCommand::Explore { action } => match action {
+                PresetExploreCommand::Start { fresh } => {
+                    DaemonCommand::ExploreStart { fresh: *fresh }
+                }
+                PresetExploreCommand::Stop => DaemonCommand::ExploreStop,
+                PresetExploreCommand::Status => DaemonCommand::ExploreStatus,
+                PresetExploreCommand::Summary { .. } => return Ok(None),
+            },
+            PresetCommand::List
+            | PresetCommand::Show { .. }
+            | PresetCommand::Guide { .. }
+            | PresetCommand::Validate { .. } => return Ok(None),
+        },
         Commands::Doctor | Commands::Skills { .. } | Commands::Daemon { .. } => return Ok(None),
     };
     Ok(Some(cmd))
@@ -671,5 +814,118 @@ mod tests {
 
         let boundary = parse_from(["manual-browser", "scroll", "down", "100000"]).unwrap();
         assert!(to_daemon_command(&boundary).unwrap().is_some());
+    }
+
+    #[test]
+    fn test_cli_parses_preset_commands_and_rejects_bypass_flags() {
+        let valid_cases: &[&[&str]] = &[
+            &["manual-browser", "--preset", "google-flow", "open", "https://example.com"],
+            &["manual-browser", "--explore", "open", "https://example.com"],
+            &["manual-browser", "preset", "list"],
+            &["manual-browser", "preset", "show", "google-flow"],
+            &["manual-browser", "preset", "guide", "google-flow"],
+            &[
+                "manual-browser",
+                "preset",
+                "init",
+                "foo",
+                "--domain",
+                "foo.com",
+                "--project",
+            ],
+            &["manual-browser", "preset", "validate"],
+            &["manual-browser", "preset", "validate", "google-flow"],
+            &["manual-browser", "preset", "resume"],
+            &["manual-browser", "preset", "explore", "start", "--fresh"],
+            &["manual-browser", "preset", "explore", "stop"],
+            &["manual-browser", "preset", "explore", "status"],
+            &[
+                "manual-browser",
+                "preset",
+                "explore",
+                "summary",
+                "--from-session",
+                "s1",
+            ],
+            &[
+                "manual-browser",
+                "preset",
+                "draft",
+                "foo",
+                "--from-session",
+                "s1",
+                "--force",
+            ],
+        ];
+
+        for args in valid_cases {
+            let parsed = parse_from(*args).unwrap_or_else(|err| {
+                panic!("expected args {args:?} to parse cleanly, got: {err}")
+            });
+            let _ = to_daemon_command(&parsed).unwrap_or_else(|err| {
+                panic!("expected args {args:?} to validate cleanly, got: {err}")
+            });
+        }
+
+        let with_preset = parse_from(["manual-browser", "--preset", "google-flow", "status"]).unwrap();
+        assert_eq!(with_preset.preset.as_deref(), Some("google-flow"));
+        assert!(!with_preset.explore);
+
+        let with_explore = parse_from(["manual-browser", "--explore", "status"]).unwrap();
+        assert!(with_explore.explore);
+
+        // Pre-flight Ruling 2: `__daemon` accepts global `--preset`, `--explore`, and hidden `--project-presets-dir`.
+        let daemon_cli = parse_from([
+            "manual-browser",
+            "__daemon",
+            "--session",
+            "default",
+            "--preset",
+            "google-flow",
+            "--explore",
+            "--project-presets-dir",
+            "/tmp/repo/.manual-browser/presets",
+        ])
+        .unwrap();
+        assert_eq!(daemon_cli.preset.as_deref(), Some("google-flow"));
+        assert!(daemon_cli.explore);
+        assert!(matches!(
+            daemon_cli.command,
+            Commands::Daemon {
+                project_presets_dir: Some(_),
+                ..
+            }
+        ));
+
+        // --project and --user are mutually exclusive (`InvalidArgs`, exit 2).
+        let init_conflict = parse_from([
+            "manual-browser",
+            "preset",
+            "init",
+            "foo",
+            "--project",
+            "--user",
+        ])
+        .unwrap();
+        let err = to_daemon_command(&init_conflict).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgs);
+        assert_eq!(err.exit_code(), 2);
+
+        let draft_conflict = parse_from([
+            "manual-browser",
+            "preset",
+            "draft",
+            "foo",
+            "--project",
+            "--user",
+        ])
+        .unwrap();
+        let err = to_daemon_command(&draft_conflict).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgs);
+        assert_eq!(err.exit_code(), 2);
+
+        // Bypass flags must never exist.
+        assert!(parse_from(["manual-browser", "--no-preset", "status"]).is_err());
+        assert!(parse_from(["manual-browser", "--skip-preset", "status"]).is_err());
     }
 }

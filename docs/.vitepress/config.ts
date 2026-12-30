@@ -56,7 +56,7 @@ export default defineConfig({
           {
             text: 'Guide',
             link: '/guide/getting-started',
-            activeMatch: '^/guide/(getting-started|chrome-profiles|ai-agents)',
+            activeMatch: '^/guide/(getting-started|chrome-profiles|site-presets|ai-agents)',
           },
           {
             text: 'Concepts',
@@ -85,6 +85,7 @@ export default defineConfig({
             items: [
               { text: 'Getting Started', link: '/guide/getting-started' },
               { text: 'Chrome Profiles & Tabs', link: '/guide/chrome-profiles' },
+              { text: 'Site Presets', link: '/guide/site-presets' },
               { text: 'AI Agent Workflows', link: '/guide/ai-agents' },
             ],
           },
@@ -124,7 +125,7 @@ export default defineConfig({
           {
             text: '使用指南',
             link: '/zh/guide/getting-started',
-            activeMatch: '^/zh/guide/(getting-started|chrome-profiles|ai-agents)',
+            activeMatch: '^/zh/guide/(getting-started|chrome-profiles|site-presets|ai-agents)',
           },
           {
             text: '核心原理',
@@ -153,6 +154,7 @@ export default defineConfig({
             items: [
               { text: '快速开始', link: '/zh/guide/getting-started' },
               { text: 'Chrome 配置与标签页', link: '/zh/guide/chrome-profiles' },
+              { text: '站点预设', link: '/zh/guide/site-presets' },
               { text: 'AI Agent 工作流', link: '/zh/guide/ai-agents' },
             ],
           },

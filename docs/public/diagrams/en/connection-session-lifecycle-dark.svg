@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg viewBox="0 0 1701 790" data-reader-fit="intrinsic-height" data-reader-min-text="8.5" data-reader-primary-text="13.5" data-layout-contract="readable-v2" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-workflow-craft="" style="--flow-cycle: 11.485s; width: 1701px; height: 790px; min-width: 0px;" width="1701" height="790" xmlns="http://www.w3.org/2000/svg" data-theme="dark"><style>
+<svg viewBox="0 0 1633 788" data-reader-fit="intrinsic-height" data-reader-min-text="8.5" data-reader-primary-text="13.5" data-layout-contract="readable-v2" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-workflow-craft="" style="--flow-cycle: 11.267s; width: 1633px; height: 788px; min-width: 0px;" width="1633" height="788" xmlns="http://www.w3.org/2000/svg" data-theme="dark"><style>
 /*
 JetBrains Mono variable WOFF2 subsets from Google Fonts service revision v24.
 These fixed bytes are shared by the viewer and its SVG/raster exports.
@@ -506,245 +506,245 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 }
 @keyframes archify-relay-ripple { 
   0% { r: 2px; opacity: var(--flow-peak, 0.6); }
-  11.873%, 100% { r: 20px; opacity: 0; }
+  12.103%, 100% { r: 20px; opacity: 0; }
 }
 @keyframes archify-relay-comet-0 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.33% { opacity: var(--flow-peak, 0.9); }
-  6.649% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  9.182%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.356% { opacity: var(--flow-peak, 0.9); }
+  6.778% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.36%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-0 { 
-  0%, 1.995% { opacity: 0; }
-  6.649% { opacity: var(--flow-peak, 0.3); }
-  20.897%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  0%, 2.033% { opacity: 0; }
+  6.778% { opacity: var(--flow-peak, 0.3); }
+  21.302%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-1 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.33% { opacity: var(--flow-peak, 0.9); }
-  6.649% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  9.182%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.356% { opacity: var(--flow-peak, 0.9); }
+  6.778% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.36%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-1 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  6.649% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  20.897%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.778% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.302%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-2 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.9% { opacity: var(--flow-peak, 0.9); }
-  23.747% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  26.28%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.937% { opacity: var(--flow-peak, 0.9); }
+  24.206% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  26.788%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-2 { 
-  0%, 7.124% { opacity: 0; }
-  23.747% { opacity: var(--flow-peak, 0.3); }
-  37.994%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  0%, 7.262% { opacity: 0; }
+  24.206% { opacity: var(--flow-peak, 0.3); }
+  38.73%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-3 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.33% { opacity: var(--flow-peak, 0.9); }
-  6.649% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  9.182%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.356% { opacity: var(--flow-peak, 0.9); }
+  6.778% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.36%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-3 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  6.649% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  20.897%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.778% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.302%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-4 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.33% { opacity: var(--flow-peak, 0.9); }
-  6.649% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  9.182%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.356% { opacity: var(--flow-peak, 0.9); }
+  6.778% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.36%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-4 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  6.649% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  20.897%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.778% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.302%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-5 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.9% { opacity: var(--flow-peak, 0.9); }
-  14.501% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  17.034%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.937% { opacity: var(--flow-peak, 0.9); }
+  14.321% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  16.903%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-5 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  14.501% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  28.749%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  14.321% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  28.845%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-6 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.9% { opacity: var(--flow-peak, 0.9); }
-  18.828% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  21.361%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.937% { opacity: var(--flow-peak, 0.9); }
+  17.809% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  20.391%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-6 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  18.828% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  33.076%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  17.809% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  32.333%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-7 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.334% { opacity: var(--flow-peak, 0.9); }
-  6.672% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  9.205%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.36% { opacity: var(--flow-peak, 0.9); }
+  6.801% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.383%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-7 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  6.672% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  20.92%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.801% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.325%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-8 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.9% { opacity: var(--flow-peak, 0.9); }
-  14.304% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  16.837%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.937% { opacity: var(--flow-peak, 0.9); }
+  15.331% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  17.913%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-8 { 
-  0%, 4.291% { opacity: 0; }
-  14.304% { opacity: var(--flow-peak, 0.3); }
-  28.552%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  0%, 4.599% { opacity: 0; }
+  15.331% { opacity: var(--flow-peak, 0.3); }
+  29.855%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-9 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.334% { opacity: var(--flow-peak, 0.9); }
-  6.672% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  9.205%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.36% { opacity: var(--flow-peak, 0.9); }
+  6.801% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.383%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-9 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  6.672% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  20.92%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.801% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.325%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-10 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.33% { opacity: var(--flow-peak, 0.9); }
-  6.649% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  9.182%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.356% { opacity: var(--flow-peak, 0.9); }
+  6.778% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.36%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-10 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  6.649% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  20.897%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.778% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.302%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-11 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.33% { opacity: var(--flow-peak, 0.9); }
-  6.649% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  9.182%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.356% { opacity: var(--flow-peak, 0.9); }
+  6.778% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.36%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-11 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  6.649% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  20.897%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.778% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.302%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-12 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.9% { opacity: var(--flow-peak, 0.9); }
-  23.747% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  26.28%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.937% { opacity: var(--flow-peak, 0.9); }
+  24.206% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  26.788%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-12 { 
-  0%, 7.124% { opacity: 0; }
-  23.747% { opacity: var(--flow-peak, 0.3); }
-  37.994%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  0%, 7.262% { opacity: 0; }
+  24.206% { opacity: var(--flow-peak, 0.3); }
+  38.73%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-13 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.9% { opacity: var(--flow-peak, 0.9); }
-  18.459% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  20.992%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.937% { opacity: var(--flow-peak, 0.9); }
+  18.125% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  20.707%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-13 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  18.459% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  32.707%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  18.125% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  32.649%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-node-0 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   0% { filter: var(--ambient-node-base-filter, none); }
-  1.9%, 6.649% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  18.997% { filter: var(--ambient-node-base-filter, none); }
+  1.937%, 6.778% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  19.365% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-1 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  23.747% { filter: var(--ambient-node-base-filter, none); }
-  25.646%, 30.396% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  42.744% { filter: var(--ambient-node-base-filter, none); }
+  24.206% { filter: var(--ambient-node-base-filter, none); }
+  26.143%, 30.984% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  43.572% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-2 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  6.649% { filter: var(--ambient-node-base-filter, none); }
-  8.549%, 13.298% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  25.646% { filter: var(--ambient-node-base-filter, none); }
+  6.778% { filter: var(--ambient-node-base-filter, none); }
+  8.714%, 13.556% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  26.143% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-3 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  22.733% { filter: var(--ambient-node-base-filter, none); }
-  24.633%, 29.382% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  41.731% { filter: var(--ambient-node-base-filter, none); }
+  22.712% { filter: var(--ambient-node-base-filter, none); }
+  24.649%, 29.49% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  42.078% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-4 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  27.06% { filter: var(--ambient-node-base-filter, none); }
-  28.959%, 33.709% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  46.057% { filter: var(--ambient-node-base-filter, none); }
+  26.201% { filter: var(--ambient-node-base-filter, none); }
+  28.137%, 32.978% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  45.566% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-5 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  30.965% { filter: var(--ambient-node-base-filter, none); }
-  32.865%, 37.614% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  49.963% { filter: var(--ambient-node-base-filter, none); }
+  31.104% { filter: var(--ambient-node-base-filter, none); }
+  33.041%, 37.882% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  50.469% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-6 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  52.389% { filter: var(--ambient-node-base-filter, none); }
-  54.289%, 59.038% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  71.387% { filter: var(--ambient-node-base-filter, none); }
+  52.021% { filter: var(--ambient-node-base-filter, none); }
+  53.957%, 58.798% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  71.386% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-7 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  47.102% { filter: var(--ambient-node-base-filter, none); }
-  49.001%, 53.751% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  66.099% { filter: var(--ambient-node-base-filter, none); }
+  45.939% { filter: var(--ambient-node-base-filter, none); }
+  47.876%, 52.717% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  65.304% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-8 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  39.198% { filter: var(--ambient-node-base-filter, none); }
-  41.097%, 45.847% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  58.195% { filter: var(--ambient-node-base-filter, none); }
+  39.496% { filter: var(--ambient-node-base-filter, none); }
+  41.432%, 46.273% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  58.861% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-9 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  39.198% { filter: var(--ambient-node-base-filter, none); }
-  41.097%, 45.847% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  58.195% { filter: var(--ambient-node-base-filter, none); }
+  39.496% { filter: var(--ambient-node-base-filter, none); }
+  41.432%, 46.273% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  58.861% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-10 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  47.43% { filter: var(--ambient-node-base-filter, none); }
-  49.329%, 54.079% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  66.427% { filter: var(--ambient-node-base-filter, none); }
+  47.887% { filter: var(--ambient-node-base-filter, none); }
+  49.824%, 54.665% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  67.252% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-11 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  62.989% { filter: var(--ambient-node-base-filter, none); }
-  64.889%, 69.638% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  81.987% { filter: var(--ambient-node-base-filter, none); }
+  62.884% { filter: var(--ambient-node-base-filter, none); }
+  64.82%, 69.661% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  82.249% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-12 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  55.357% { filter: var(--ambient-node-base-filter, none); }
-  57.256%, 62.006% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  74.354% { filter: var(--ambient-node-base-filter, none); }
+  54.354% { filter: var(--ambient-node-base-filter, none); }
+  56.29%, 61.131% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  73.719% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-13 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  63.589% { filter: var(--ambient-node-base-filter, none); }
-  65.488%, 70.238% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  82.586% { filter: var(--ambient-node-base-filter, none); }
+  62.745% { filter: var(--ambient-node-base-filter, none); }
+  64.682%, 69.523% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  82.11% { filter: var(--ambient-node-base-filter, none); }
 }
 svg[data-node-ui] [data-node-id] &gt; rect:not(.c-mask) { stroke-width: 1.25px; }
 :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] &gt; rect:not(.c-mask).c-frontend { fill: color-mix(in srgb, var(--frontend-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--frontend-stroke) 72%, var(--mask)); }
@@ -814,7 +814,7 @@ svg[data-node-ui][data-workflow-craft]:is([data-preset="classic"], [data-preset=
 :is([data-theme="dark"] svg[data-node-ui][data-workflow-craft]:is([data-preset="classic"], [data-preset="signal-flow"]), svg[data-node-ui][data-workflow-craft]:is([data-preset="classic"], [data-preset="signal-flow"])[data-theme="dark"]) [data-legend] g[data-legend-semantic-kind] &gt; text { fill: rgb(203, 213, 225); font-size: 11.5px; }
 svg[data-node-ui][data-workflow-craft] .grid-footer-rule { stroke: var(--panel-border); stroke-width: 1px; opacity: 0.85; }
 :root, svg { --bg: #020617; --grid: #1e293b; --canvas-dot: rgba(148,163,184,0.16); --text: #ffffff; --text-muted: #94a3b8; --text-dim: #475569; --text-faint: #7d8da1; --text-heading: color-mix(in srgb,#94a3b8 70%,#ffffff); --panel: rgba(15,23,42,0.5); --panel-border: #1e293b; --lane-fill: rgba(15,23,42,0.22); --lane-stroke: #334155; --arrow: #94a3b8; --arrow-emphasis: #34d399; --arrow-security: #e28295; --arrow-dashed: #9d8df1; --edge-label: #94a3b8; --mask: #0f172a; --sigil-fill-mix: 25%; --sigil-stroke-mix: 95%; --frontend-fill: rgba(8,51,68,0.4); --frontend-stroke: #22d3ee; --backend-fill: rgba(6,78,59,0.4); --backend-stroke: #34d399; --database-fill: rgba(76,29,149,0.4); --database-stroke: #a78bfa; --cloud-fill: rgba(120,53,15,0.3); --cloud-stroke: #fbbf24; --security-fill: rgba(136,19,55,0.4); --security-stroke: #fb7185; --messagebus-fill: rgba(251,146,60,0.3); --messagebus-stroke: #fb923c; --external-fill: rgba(30,41,59,0.5); --external-stroke: #94a3b8; --frontend-card-fill: rgba(8,51,68,0.4); --backend-card-fill: rgba(6,78,59,0.4); --database-card-fill: rgba(76,29,149,0.4); --cloud-card-fill: rgba(120,53,15,0.3); --security-card-fill: rgba(136,19,55,0.4); --messagebus-card-fill: rgba(251,146,60,0.3); --external-card-fill: rgba(30,41,59,0.5); --toolbar-bg: rgba(15,23,42,0.8); --toolbar-border: #334155; --toolbar-text: #e2e8f0; --toolbar-hover: rgba(15,23,42,0.95); --toolbar-menu-bg: #0f172a; --reader-accent: #077f9c; --sketch-region-fill: ; --sketch-region-stroke: ; --sketch-sg-fill: ; --sketch-sg-stroke: ; --sketch-hachure-opacity: ; --sketch-hachure-fill-opacity: ; --sketch-hachure-extra-display: ; --sketch-hachure-extra-fill-opacity: ; --sketch-edge-width: ; --sketch-soft-shadow-color: ; --sketch-soft-shadow-opacity: ; --sketch-shadow: ; --sketch-ink: ; --archify-active-label-clip: ; --archify-read-pill: ; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; }
-</style><rect x="0" y="0" width="1701" height="790" fill="#020617"/><metadata id="archify-software-notices">NOTICE
+</style><rect x="0" y="0" width="1633" height="788" fill="#020617"/><metadata id="archify-software-notices">NOTICE
 Archify
 Copyright (c) 2026 tt-a1i (Archify)
 Copyright (c) 2025 Cocoon AI
@@ -1301,21 +1301,21 @@ e_probe_spawn · probe_ipc → spawn_bind · Absent or restart — Spawns detach
         <rect width="100%" height="100%" fill="url(#grid)"/>
 
         <!-- Swimlanes -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="16" y="16" width="1657" height="120" rx="10" class="c-lane" stroke-width="1"/>
-        <rect x="26" y="22" width="124" height="20" rx="6" class="wf-lane-pill"/>
-        <text x="36" y="36" class="t-heading wf-lane-title" font-size="11.5" font-weight="650">01 / CLI Client</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="16" width="1565" height="120" rx="10" class="c-lane" stroke-width="1"/>
+        <rect x="50" y="22" width="124" height="20" rx="6" class="wf-lane-pill"/>
+        <text x="60" y="36" class="t-heading wf-lane-title" font-size="11.5" font-weight="650">01 / CLI Client</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="16" y="185" width="1657" height="120" rx="10" class="c-lane" stroke-width="1"/>
-        <rect x="26" y="191" width="152" height="20" rx="6" class="wf-lane-pill"/>
-        <text x="36" y="205" class="t-heading wf-lane-title" font-size="11.5" font-weight="650">02 / Session Daemon</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="185" width="1565" height="120" rx="10" class="c-lane" stroke-width="1"/>
+        <rect x="50" y="191" width="152" height="20" rx="6" class="wf-lane-pill"/>
+        <text x="60" y="205" class="t-heading wf-lane-title" font-size="11.5" font-weight="650">02 / Session Daemon</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="16" y="341" width="1657" height="120" rx="10" class="c-lane" stroke-width="1"/>
-        <rect x="26" y="347" width="145" height="20" rx="6" class="wf-lane-pill"/>
-        <text x="36" y="361" class="t-heading wf-lane-title" font-size="11.5" font-weight="650">03 / Chrome &amp; Tabs</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="354" width="1565" height="120" rx="10" class="c-lane" stroke-width="1"/>
+        <rect x="50" y="360" width="145" height="20" rx="6" class="wf-lane-pill"/>
+        <text x="60" y="374" class="t-heading wf-lane-title" font-size="11.5" font-weight="650">03 / Chrome &amp; Tabs</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-3" data-lane-variant="exception" x="16" y="510" width="1657" height="120" rx="10" class="c-lane c-lane-exception" stroke-width="1"/>
-        <rect x="26" y="516" width="186" height="20" rx="6" class="wf-lane-pill wf-lane-pill-exception"/>
-        <text x="36" y="530" class="t-security wf-lane-title-exception" font-size="11.5" font-weight="650">EX / Rejections &amp; Guards</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-3" data-lane-variant="exception" x="40" y="523" width="1565" height="120" rx="10" class="c-lane c-lane-exception" stroke-width="1"/>
+        <rect x="50" y="529" width="186" height="20" rx="6" class="wf-lane-pill wf-lane-pill-exception"/>
+        <text x="60" y="543" class="t-security wf-lane-title-exception" font-size="11.5" font-weight="650">EX / Rejections &amp; Guards</text>
 
         <!-- Phase headers -->
 
@@ -1324,260 +1324,260 @@ e_probe_spawn · probe_ipc → spawn_bind · Absent or restart — Spawns detach
 
 
         <!-- Edge paths -->
-        <path data-edge-from="connect_chrome" data-edge-to="err_chrome" data-edge-label="Missing or locked" data-edge-key="0" data-edge-id="e_connect_err" data-edge-authored-index="7" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="642,452;642,549" d="M 642 452 L 642 549" class="a-security" data-animate="edge" style="--step: 9;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="connect_chrome" data-edge-to="pin_tab" data-edge-label="Connected" data-edge-key="1" data-edge-id="e_connect_pin" data-edge-authored-index="8" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="742,416;843,416" d="M 742 416 L 843 416" class="a-emphasis" data-animate="edge" style="--step: 3;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="parse_req" data-edge-to="err_args" data-edge-label="Mode conflict" data-edge-key="2" data-edge-id="e_parse_err" data-edge-authored-index="1" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="30,91;14,91;14,646;118,646;118,621" d="M 30 91 L 21.68 91 Q 14 91 14 98.68 L 14 638 Q 14 646 22 646 L 111.75 646 Q 118 646 118 639.75 L 118 621" class="a-security" data-animate="edge" style="--step: 11;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="parse_req" data-edge-to="probe_ipc" data-edge-label="Valid flags" data-edge-key="3" data-edge-id="e_parse_probe" data-edge-authored-index="0" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="206,91;318,91" d="M 206 91 L 318 91" class="a-emphasis" data-animate="edge" style="--step: 0;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="pin_tab" data-edge-to="mark_ready" data-edge-label="Target pinned" data-edge-key="4" data-edge-id="e_pin_ready" data-edge-authored-index="9" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="943,380;943,296" d="M 943 380 L 943 296" class="a-emphasis" data-animate="edge" style="--step: 4;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="probe_ipc" data-edge-to="spawn_bind" data-edge-label="Absent or restart" data-edge-key="5" data-edge-detail="Spawns detached daemon if absent, or sends retain_target shutdown on version mismatch." data-edge-id="e_probe_spawn" data-edge-authored-index="2" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="414,127;414,260;542,260" d="M 414 127 L 414 248 Q 414 260 426 260 L 542 260" class="a-emphasis" data-animate="edge" style="--step: 1;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="probe_ipc" data-edge-to="validate_cfg" data-edge-label="Live &amp; version match" data-edge-key="6" data-edge-id="e_probe_validate" data-edge-authored-index="3" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="510,91;843,91" d="M 510 91 L 843 91" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="mark_ready" data-edge-to="serve_cmds" data-edge-label="Ready marker" data-edge-key="7" data-edge-id="e_ready_serve" data-edge-authored-index="10" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="1043,260;1161,260" d="M 1043 260 L 1161 260" class="a-emphasis" data-animate="edge" style="--step: 5;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="serve_cmds" data-edge-to="err_tab" data-edge-label="Closed / foreign" data-edge-key="8" data-edge-id="e_serve_err" data-edge-authored-index="11" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="1261,296;1261,549" d="M 1261 296 L 1261 549" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="serve_cmds" data-edge-to="teardown" data-edge-label="Close / idle" data-edge-key="9" data-edge-id="e_serve_teardown" data-edge-authored-index="12" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="1361,260;1479,260" d="M 1361 260 L 1479 260" class="a-emphasis" data-animate="edge" style="--step: 6;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="spawn_bind" data-edge-to="connect_chrome" data-edge-label="Resolve WS URL" data-edge-key="10" data-edge-id="e_spawn_connect" data-edge-authored-index="6" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="642,296;642,380" d="M 642 296 L 642 380" class="a-emphasis" data-animate="edge" style="--step: 2;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="teardown" data-edge-to="cleanup_chrome" data-edge-label="Cleanup" data-edge-key="11" data-edge-id="e_teardown_cleanup" data-edge-authored-index="13" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="1569,296;1569,380" d="M 1569 296 L 1569 380" class="a-emphasis" data-animate="edge" style="--step: 7;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="validate_cfg" data-edge-to="err_mismatch" data-edge-label="Mode / seed drift" data-edge-key="12" data-edge-id="e_validate_err" data-edge-authored-index="5" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="1043,91;1685,91;1685,652.5;414,652.5;414,621" d="M 1043 91 L 1673 91 Q 1685 91 1685 103 L 1685 640.5 Q 1685 652.5 1673 652.5 L 425.5 652.5 Q 414 652.5 414 641 L 414 621" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-        <path data-edge-from="validate_cfg" data-edge-to="serve_cmds" data-edge-label="Config valid" data-edge-key="13" data-edge-id="e_validate_serve" data-edge-authored-index="4" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="1043,111;1261,111;1261,224" d="M 1043 111 L 1249 111 Q 1261 111 1261 123 L 1261 224" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="connect_chrome" data-edge-to="err_chrome" data-edge-label="Missing or locked" data-edge-key="0" data-edge-id="e_connect_err" data-edge-authored-index="7" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="638,465;638,562" d="M 638 465 L 638 562" class="a-security" data-animate="edge" style="--step: 9;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="connect_chrome" data-edge-to="pin_tab" data-edge-label="Connected" data-edge-key="1" data-edge-id="e_connect_pin" data-edge-authored-index="8" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="726,429;827,429" d="M 726 429 L 827 429" class="a-emphasis" data-animate="edge" style="--step: 3;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="parse_req" data-edge-to="err_args" data-edge-label="Conflict / bad slug" data-edge-key="2" data-edge-id="e_parse_err" data-edge-authored-index="1" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="230,111;246,111;246,659;246,598;230,598" d="M 230 111 L 238.32 111 Q 246 111 246 118.68 L 246 651 Q 246 659 246 651 L 246 602 Q 246 598 242 598 L 230 598" class="a-security" data-animate="edge" style="--step: 11;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="parse_req" data-edge-to="probe_ipc" data-edge-label="Valid flags" data-edge-key="3" data-edge-id="e_parse_probe" data-edge-authored-index="0" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="230,91;342,91" d="M 230 91 L 342 91" class="a-emphasis" data-animate="edge" style="--step: 0;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="pin_tab" data-edge-to="mark_ready" data-edge-label="Target pinned" data-edge-key="4" data-edge-id="e_pin_ready" data-edge-authored-index="9" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="915,393;915,296" d="M 915 393 L 915 296" class="a-emphasis" data-animate="edge" style="--step: 4;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="probe_ipc" data-edge-to="spawn_bind" data-edge-label="Absent or restart" data-edge-key="5" data-edge-detail="Spawns detached daemon if absent, or sends retain_target shutdown on version mismatch." data-edge-id="e_probe_spawn" data-edge-authored-index="2" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="430,127;430,260;550,260" d="M 430 127 L 430 248 Q 430 260 442 260 L 550 260" class="a-emphasis" data-animate="edge" style="--step: 1;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="probe_ipc" data-edge-to="validate_cfg" data-edge-label="Live &amp; version match" data-edge-key="6" data-edge-id="e_probe_validate" data-edge-authored-index="3" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="518,91;827,91" d="M 518 91 L 827 91" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="mark_ready" data-edge-to="serve_cmds" data-edge-label="Ready marker" data-edge-key="7" data-edge-id="e_ready_serve" data-edge-authored-index="10" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="1003,260;1121,260" d="M 1003 260 L 1121 260" class="a-emphasis" data-animate="edge" style="--step: 5;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="serve_cmds" data-edge-to="err_tab" data-edge-label="Closed / gated" data-edge-key="8" data-edge-id="e_serve_err" data-edge-authored-index="11" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="1209,296;1209,562" d="M 1209 296 L 1209 562" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="serve_cmds" data-edge-to="teardown" data-edge-label="Close / idle" data-edge-key="9" data-edge-id="e_serve_teardown" data-edge-authored-index="12" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="1297,260;1415,260" d="M 1297 260 L 1415 260" class="a-emphasis" data-animate="edge" style="--step: 6;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="spawn_bind" data-edge-to="connect_chrome" data-edge-label="Preset OK, resolve WS" data-edge-key="10" data-edge-id="e_spawn_connect" data-edge-authored-index="6" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="638,296;638,393" d="M 638 296 L 638 393" class="a-emphasis" data-animate="edge" style="--step: 2;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="teardown" data-edge-to="cleanup_chrome" data-edge-label="Cleanup" data-edge-key="11" data-edge-id="e_teardown_cleanup" data-edge-authored-index="13" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="1503,296;1503,393" d="M 1503 296 L 1503 393" class="a-emphasis" data-animate="edge" style="--step: 7;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="validate_cfg" data-edge-to="err_mismatch" data-edge-label="Config drift" data-edge-key="12" data-edge-id="e_validate_err" data-edge-authored-index="5" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="1003,91;1617,91;1617,658;430,658;430,634" d="M 1003 91 L 1605 91 Q 1617 91 1617 103 L 1617 646 Q 1617 658 1605 658 L 436 658 Q 430 658 430 652 L 430 634" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="validate_cfg" data-edge-to="serve_cmds" data-edge-label="Config valid" data-edge-key="13" data-edge-id="e_validate_serve" data-edge-authored-index="4" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="1003,111;1209,111;1209,224" d="M 1003 111 L 1197 111 Q 1209 111 1209 123 L 1209 224" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
 
         <!-- Nodes -->
-        <g id="node-parse_req" data-node-id="parse_req" data-node-label="Parse CLI Flags" tabindex="0" role="button" aria-label="Focus Parse CLI Flags, session, mode, pace, seed, CLI Client" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="session, mode, pace, seed" data-node-context="CLI Client" data-node-card=""><title>Parse CLI Flags · session, mode, pace, seed · CLI Client</title>
+        <g id="node-parse_req" data-node-id="parse_req" data-node-label="Parse CLI" tabindex="0" role="button" aria-label="Focus Parse CLI, mode, pace, preset, CLI Client" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="mode, pace, preset" data-node-context="CLI Client" data-node-card=""><title>Parse CLI · mode, pace, preset · CLI Client</title>
           
-          <rect x="30" y="55" width="176" height="72" rx="10" class="c-mask"/>
-          <rect x="30" y="55" width="176" height="72" rx="10" class="c-frontend" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-0;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="terminal" class="semantic-sigil s-frontend" transform="translate(45.66666666666667 79.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="54" y="55" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="54" y="55" width="176" height="72" rx="10" class="c-frontend" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-0;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="terminal" class="semantic-sigil s-frontend" transform="translate(69.66666666666667 79.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="m4.4 5.8 2.3 2.3-2.3 2.3m4.4 0h2.8"/>
           </g>
-          <text data-node-label="" x="82" y="79.5" class="t-primary" font-size="12.4" font-weight="600" text-anchor="start" data-card-width="114">Parse CLI Flags</text>
-          <text x="82" y="103.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="82" dy="-7">session, mode, </tspan><tspan x="82" dy="14">pace, seed</tspan></text>
+          <text data-node-label="" x="106" y="79.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Parse CLI</text>
+          <text x="106" y="103.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="106" dy="-7">mode, pace, </tspan><tspan x="106" dy="14">preset</tspan></text>
         </g>
 
-        <g id="node-probe_ipc" data-node-id="probe_ipc" data-node-label="Probe IPC &amp; Lock" tabindex="0" role="button" aria-label="Focus Probe IPC &amp; Lock, Lock &amp; version check, CLI Client" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Lock &amp; version check" data-node-context="CLI Client" data-node-card=""><title>Probe IPC &amp; Lock · Lock &amp; version check · CLI Client</title>
+        <g id="node-probe_ipc" data-node-id="probe_ipc" data-node-label="Probe IPC" tabindex="0" role="button" aria-label="Focus Probe IPC, Lock &amp; version, CLI Client" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Lock &amp; version" data-node-context="CLI Client" data-node-card=""><title>Probe IPC · Lock &amp; version · CLI Client</title>
           
-          <rect x="318" y="55" width="192" height="72" rx="10" class="c-mask"/>
-          <rect x="318" y="55" width="192" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-2;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="sync" class="semantic-sigil s-backend" transform="translate(333.6666666666667 79.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="342" y="55" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="342" y="55" width="176" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-2;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="sync" class="semantic-sigil s-backend" transform="translate(357.6666666666667 79.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M2 6a6.3 6.3 0 0 1 10.4-2.5L14 5m0-3.5V5h-3.5M14 10a6.3 6.3 0 0 1-10.4 2.5L2 11m0 3.5V11h3.5"/>
           </g>
-          <text data-node-label="" x="370" y="79.5" class="t-primary" font-size="13.3" font-weight="600" text-anchor="start" data-card-width="130">Probe IPC &amp; Lock</text>
-          <text x="370" y="103.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="130"><tspan x="370" dy="-7">Lock &amp; </tspan><tspan x="370" dy="14">version check</tspan></text>
+          <text data-node-label="" x="394" y="86.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Probe IPC</text>
+          <text x="394" y="103.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114">Lock &amp; version</text>
         </g>
 
-        <g id="node-validate_cfg" data-node-id="validate_cfg" data-node-label="Check Mode &amp; Seed" tabindex="0" role="button" aria-label="Focus Check Mode &amp; Seed, Reject config drift, CLI Client" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Reject config drift" data-node-context="CLI Client" data-node-card=""><title>Check Mode &amp; Seed · Reject config drift · CLI Client</title>
+        <g id="node-validate_cfg" data-node-id="validate_cfg" data-node-label="Check Config" tabindex="0" role="button" aria-label="Focus Check Config, Mode, seed, preset, CLI Client" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Mode, seed, preset" data-node-context="CLI Client" data-node-card=""><title>Check Config · Mode, seed, preset · CLI Client</title>
           
-          <rect x="843" y="55" width="200" height="72" rx="10" class="c-mask"/>
-          <rect x="843" y="55" width="200" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 11; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="lock" class="semantic-sigil s-backend" transform="translate(858.6666666666666 79.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="827" y="55" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="827" y="55" width="176" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 11; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="lock" class="semantic-sigil s-backend" transform="translate(842.6666666666666 79.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <rect x="2.5" y="7" width="11" height="7.5" rx="1.8"/><path d="M5 7V4.5a3 3 0 0 1 6 0V7m-3 3v1.6"/>
           </g>
-          <text data-node-label="" x="895" y="86.5" class="t-primary" font-size="13.3" font-weight="600" text-anchor="start" data-card-width="138">Check Mode &amp; Seed</text>
-          <text x="895" y="103.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="138">Reject config drift</text>
+          <text data-node-label="" x="879" y="79.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Check Config</text>
+          <text x="879" y="103.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="879" dy="-7">Mode, seed, </tspan><tspan x="879" dy="14">preset</tspan></text>
         </g>
 
-        <g id="node-spawn_bind" data-node-id="spawn_bind" data-node-label="Spawn &amp; Bind IPC" tabindex="0" role="button" aria-label="Focus Spawn &amp; Bind IPC, Socket 0600 or TCP+token, Session Daemon" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Socket 0600 or TCP+token" data-node-context="Session Daemon" data-node-card=""><title>Spawn &amp; Bind IPC · Socket 0600 or TCP+token · Session Daemon</title>
+        <g id="node-spawn_bind" data-node-id="spawn_bind" data-node-label="Spawn Daemon" tabindex="0" role="button" aria-label="Focus Spawn Daemon, Load preset, bind IPC, Session Daemon" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Load preset, bind IPC" data-node-context="Session Daemon" data-node-card=""><title>Spawn Daemon · Load preset, bind IPC · Session Daemon</title>
           
-          <rect x="542" y="224" width="200" height="72" rx="10" class="c-mask"/>
-          <rect x="542" y="224" width="200" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="server" class="semantic-sigil s-backend" transform="translate(557.6666666666666 248.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="550" y="224" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="550" y="224" width="176" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="server" class="semantic-sigil s-backend" transform="translate(565.6666666666666 248.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <rect x="1.5" y="2" width="13" height="5" rx="1.5"/><rect x="1.5" y="9" width="13" height="5" rx="1.5"/><path d="M4.3 4.5h.6m-.6 7h.6"/>
           </g>
-          <text data-node-label="" x="594" y="248.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="138">Spawn &amp; Bind IPC</text>
-          <text x="594" y="272.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="138"><tspan x="594" dy="-7">Socket 0600 </tspan><tspan x="594" dy="14">or TCP+token</tspan></text>
+          <text data-node-label="" x="602" y="248.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Spawn Daemon</text>
+          <text x="602" y="272.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="602" dy="-7">Load preset, </tspan><tspan x="602" dy="14">bind IPC</tspan></text>
         </g>
 
-        <g id="node-mark_ready" data-node-id="mark_ready" data-node-label="Persist Meta &amp; Ready" tabindex="0" role="button" aria-label="Focus Persist Meta &amp; Ready, meta.json &amp; ready, Session Daemon" aria-pressed="false" data-node-kind="database" data-node-sublabel="meta.json &amp; ready" data-node-context="Session Daemon" data-node-card=""><title>Persist Meta &amp; Ready · meta.json &amp; ready · Session Daemon</title>
+        <g id="node-mark_ready" data-node-id="mark_ready" data-node-label="Persist &amp; Ready" tabindex="0" role="button" aria-label="Focus Persist &amp; Ready, meta.json &amp; ready, Session Daemon" aria-pressed="false" data-node-kind="database" data-node-sublabel="meta.json &amp; ready" data-node-context="Session Daemon" data-node-card=""><title>Persist &amp; Ready · meta.json &amp; ready · Session Daemon</title>
           
-          <rect x="843" y="224" width="200" height="72" rx="10" class="c-mask"/>
-          <rect x="843" y="224" width="200" height="72" rx="10" class="c-database" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="doc" class="semantic-sigil s-database" transform="translate(858.6666666666666 248.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="827" y="224" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="827" y="224" width="176" height="72" rx="10" class="c-database" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="doc" class="semantic-sigil s-database" transform="translate(842.6666666666666 248.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M9.5 1.5H4.3A1.3 1.3 0 0 0 3 2.8v10.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V5ZM9 1.5v4h4M5.8 8.5h4.4m-4.4 2.8h3.1"/>
           </g>
-          <text data-node-label="" x="895" y="255.5" class="t-primary" font-size="11.3" font-weight="600" text-anchor="start" data-card-width="138">Persist Meta &amp; Ready</text>
-          <text x="895" y="272.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="138">meta.json &amp; ready</text>
+          <text data-node-label="" x="879" y="248.5" class="t-primary" font-size="12.4" font-weight="600" text-anchor="start" data-card-width="114">Persist &amp; Ready</text>
+          <text x="879" y="272.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="879" dy="-7">meta.json </tspan><tspan x="879" dy="14">&amp; ready</tspan></text>
         </g>
 
-        <g id="node-serve_cmds" data-node-id="serve_cmds" data-node-label="Serve Commands" tabindex="0" role="button" aria-label="Focus Serve Commands, Mutex &amp; owned tabs, Session Daemon" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Mutex &amp; owned tabs" data-node-context="Session Daemon" data-node-card=""><title>Serve Commands · Mutex &amp; owned tabs · Session Daemon</title>
+        <g id="node-serve_cmds" data-node-id="serve_cmds" data-node-label="Serve Cmds" tabindex="0" role="button" aria-label="Focus Serve Cmds, Reload, gate, tabs, Session Daemon" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Reload, gate, tabs" data-node-context="Session Daemon" data-node-card=""><title>Serve Cmds · Reload, gate, tabs · Session Daemon</title>
           
-          <rect x="1161" y="224" width="200" height="72" rx="10" class="c-mask"/>
-          <rect x="1161" y="224" width="200" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="bot" class="semantic-sigil s-backend" transform="translate(1176.6666666666667 248.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="1121" y="224" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="1121" y="224" width="176" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="bot" class="semantic-sigil s-backend" transform="translate(1136.6666666666667 248.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <rect x="2.5" y="5" width="11" height="8.5" rx="2.5"/><path d="M8 5V2H6M1 8.5v2m14-2v2M6 8.5v1.6m4-1.6v1.6"/>
           </g>
-          <text data-node-label="" x="1213" y="255.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="138">Serve Commands</text>
-          <text x="1213" y="272.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="138">Mutex &amp; owned tabs</text>
+          <text data-node-label="" x="1173" y="248.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Serve Cmds</text>
+          <text x="1173" y="272.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="1173" dy="-7">Reload, </tspan><tspan x="1173" dy="14">gate, tabs</tspan></text>
         </g>
 
-        <g id="node-teardown" data-node-id="teardown" data-node-label="Close / Idle Exit" tabindex="0" role="button" aria-label="Focus Close / Idle Exit, close, SIGTERM, or 30m idle, Session Daemon" aria-pressed="false" data-node-kind="backend" data-node-sublabel="close, SIGTERM, or 30m idle" data-node-context="Session Daemon" data-node-card=""><title>Close / Idle Exit · close, SIGTERM, or 30m idle · Session Daemon</title>
+        <g id="node-teardown" data-node-id="teardown" data-node-label="Close / Idle" tabindex="0" role="button" aria-label="Focus Close / Idle, close or 30m idle, Session Daemon" aria-pressed="false" data-node-kind="backend" data-node-sublabel="close or 30m idle" data-node-context="Session Daemon" data-node-card=""><title>Close / Idle · close or 30m idle · Session Daemon</title>
           
-          <rect x="1479" y="224" width="180" height="72" rx="10" class="c-mask"/>
-          <rect x="1479" y="224" width="180" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-12;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="clock" class="semantic-sigil s-backend" transform="translate(1494.6666666666667 248.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="1415" y="224" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="1415" y="224" width="176" height="72" rx="10" class="c-backend" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-12;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="clock" class="semantic-sigil s-backend" transform="translate(1430.6666666666667 248.66666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/>
           </g>
-          <text data-node-label="" x="1531" y="248.5" class="t-primary" font-size="11.3" font-weight="600" text-anchor="start" data-card-width="118">Close / Idle Exit</text>
-          <text x="1531" y="272.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="118"><tspan x="1531" dy="-7">close, SIGTERM, </tspan><tspan x="1531" dy="14">or 30m idle</tspan></text>
+          <text data-node-label="" x="1467" y="248.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Close / Idle</text>
+          <text x="1467" y="272.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="1467" dy="-7">close or </tspan><tspan x="1467" dy="14">30m idle</tspan></text>
         </g>
 
-        <g id="node-connect_chrome" data-node-id="connect_chrome" data-node-label="Attach or Launch" tabindex="0" role="button" aria-label="Focus Attach or Launch, ActivePort, CDP, or profile, Chrome &amp; Tabs" aria-pressed="false" data-node-kind="external" data-node-sublabel="ActivePort, CDP, or profile" data-node-context="Chrome &amp; Tabs" data-node-card=""><title>Attach or Launch · ActivePort, CDP, or profile · Chrome &amp; Tabs</title>
+        <g id="node-connect_chrome" data-node-id="connect_chrome" data-node-label="Attach Chrome" tabindex="0" role="button" aria-label="Focus Attach Chrome, ActivePort / CDP, Chrome &amp; Tabs" aria-pressed="false" data-node-kind="external" data-node-sublabel="ActivePort / CDP" data-node-context="Chrome &amp; Tabs" data-node-card=""><title>Attach Chrome · ActivePort / CDP · Chrome &amp; Tabs</title>
           
-          <rect x="542" y="380" width="200" height="72" rx="10" class="c-mask"/>
-          <rect x="542" y="380" width="200" height="72" rx="10" class="c-external" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="globe" class="semantic-sigil s-external" transform="translate(557.6666666666666 404.6666666666667) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="550" y="393" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="550" y="393" width="176" height="72" rx="10" class="c-external" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="globe" class="semantic-sigil s-external" transform="translate(565.6666666666666 417.6666666666667) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <circle cx="8" cy="8" r="6.5"/><ellipse cx="8" cy="8" rx="2.7" ry="6.5"/><path d="M1.5 8h13"/>
           </g>
-          <text data-node-label="" x="594" y="404.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="138">Attach or Launch</text>
-          <text x="594" y="428.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="138"><tspan x="594" dy="-7">ActivePort, </tspan><tspan x="594" dy="14">CDP, or profile</tspan></text>
+          <text data-node-label="" x="602" y="424.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Attach Chrome</text>
+          <text x="602" y="441.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114">ActivePort / CDP</text>
         </g>
 
-        <g id="node-pin_tab" data-node-id="pin_tab" data-node-label="Pin Owned Target" tabindex="0" role="button" aria-label="Focus Pin Owned Target, newWindow: true if external, Chrome &amp; Tabs" aria-pressed="false" data-node-kind="external" data-node-sublabel="newWindow: true if external" data-node-context="Chrome &amp; Tabs" data-node-card=""><title>Pin Owned Target · newWindow: true if external · Chrome &amp; Tabs</title>
+        <g id="node-pin_tab" data-node-id="pin_tab" data-node-label="Pin Target" tabindex="0" role="button" aria-label="Focus Pin Target, newWindow if ext., Chrome &amp; Tabs" aria-pressed="false" data-node-kind="external" data-node-sublabel="newWindow if ext." data-node-context="Chrome &amp; Tabs" data-node-card=""><title>Pin Target · newWindow if ext. · Chrome &amp; Tabs</title>
           
-          <rect x="843" y="380" width="200" height="72" rx="10" class="c-mask"/>
-          <rect x="843" y="380" width="200" height="72" rx="10" class="c-external" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="flag" class="semantic-sigil s-external" transform="translate(858.6666666666666 404.6666666666667) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="827" y="393" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="827" y="393" width="176" height="72" rx="10" class="c-external" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="flag" class="semantic-sigil s-external" transform="translate(842.6666666666666 417.6666666666667) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M3 14V2h10l-2 3 2 3H3"/>
           </g>
-          <text data-node-label="" x="895" y="404.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="138">Pin Owned Target</text>
-          <text x="895" y="428.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="138"><tspan x="895" dy="-7">newWindow: </tspan><tspan x="895" dy="14">true if external</tspan></text>
+          <text data-node-label="" x="879" y="417.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Pin Target</text>
+          <text x="879" y="441.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="879" dy="-7">newWindow </tspan><tspan x="879" dy="14">if ext.</tspan></text>
         </g>
 
-        <g id="node-cleanup_chrome" data-node-id="cleanup_chrome" data-node-label="Detach or Close" tabindex="0" role="button" aria-label="Focus Detach or Close, Keep Chrome or rm isolated dir, Chrome &amp; Tabs" aria-pressed="false" data-node-kind="external" data-node-sublabel="Keep Chrome or rm isolated dir" data-node-context="Chrome &amp; Tabs" data-node-card=""><title>Detach or Close · Keep Chrome or rm isolated dir · Chrome &amp; Tabs</title>
+        <g id="node-cleanup_chrome" data-node-id="cleanup_chrome" data-node-label="Detach/Clean" tabindex="0" role="button" aria-label="Focus Detach/Clean, Keep or rm tmp, Chrome &amp; Tabs" aria-pressed="false" data-node-kind="external" data-node-sublabel="Keep or rm tmp" data-node-context="Chrome &amp; Tabs" data-node-card=""><title>Detach/Clean · Keep or rm tmp · Chrome &amp; Tabs</title>
           
-          <rect x="1479" y="380" width="180" height="72" rx="10" class="c-mask"/>
-          <rect x="1479" y="380" width="180" height="72" rx="10" class="c-external" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-13;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="globe" class="semantic-sigil s-external" transform="translate(1494.6666666666667 404.6666666666667) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="1415" y="393" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="1415" y="393" width="176" height="72" rx="10" class="c-external" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-13;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="globe" class="semantic-sigil s-external" transform="translate(1430.6666666666667 417.6666666666667) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <circle cx="8" cy="8" r="6.5"/><ellipse cx="8" cy="8" rx="2.7" ry="6.5"/><path d="M1.5 8h13"/>
           </g>
-          <text data-node-label="" x="1531" y="404.5" class="t-primary" font-size="12.8" font-weight="600" text-anchor="start" data-card-width="118">Detach or Close</text>
-          <text x="1531" y="428.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="118"><tspan x="1531" dy="-7">Keep Chrome or </tspan><tspan x="1531" dy="14">rm isolated dir</tspan></text>
+          <text data-node-label="" x="1467" y="424.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Detach/Clean</text>
+          <text x="1467" y="441.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114">Keep or rm tmp</text>
         </g>
 
-        <g id="node-err_args" data-node-id="err_args" data-node-label="invalid_args (2)" tabindex="0" role="button" aria-label="Focus invalid_args (2), Mutually exclusive flags, Rejections &amp; Guards" aria-pressed="false" data-node-kind="security" data-node-sublabel="Mutually exclusive flags" data-node-context="Rejections &amp; Guards" data-node-card=""><title>invalid_args (2) · Mutually exclusive flags · Rejections &amp; Guards</title>
+        <g id="node-err_args" data-node-id="err_args" data-node-label="invalid_args (2)" tabindex="0" role="button" aria-label="Focus invalid_args (2), Conflict or bad slug, Rejections &amp; Guards" aria-pressed="false" data-node-kind="security" data-node-sublabel="Conflict or bad slug" data-node-context="Rejections &amp; Guards" data-node-card=""><title>invalid_args (2) · Conflict or bad slug · Rejections &amp; Guards</title>
           
-          <rect x="30" y="549" width="176" height="72" rx="10" class="c-mask"/>
-          <rect x="30" y="549" width="176" height="72" rx="10" class="c-security" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-security" transform="translate(45.66666666666667 573.6666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="54" y="562" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="54" y="562" width="176" height="72" rx="10" class="c-security" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-security" transform="translate(69.66666666666667 586.6666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <circle cx="8" cy="8" r="5.3"/>
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="82" y="573.5" class="t-primary" font-size="11.6" font-weight="600" text-anchor="start" data-card-width="114">invalid_args (2)</text>
-          <text x="82" y="597.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="82" dy="-7">Mutually </tspan><tspan x="82" dy="14">exclusive flags</tspan></text>
+          <text data-node-label="" x="106" y="586.5" class="t-primary" font-size="11.6" font-weight="600" text-anchor="start" data-card-width="114">invalid_args (2)</text>
+          <text x="106" y="610.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="106" dy="-7">Conflict </tspan><tspan x="106" dy="14">or bad slug</tspan></text>
         </g>
 
-        <g id="node-err_mismatch" data-node-id="err_mismatch" data-node-label="config_mismatch (2)" tabindex="0" role="button" aria-label="Focus config_mismatch (2), Mode or seed drift, Rejections &amp; Guards" aria-pressed="false" data-node-kind="security" data-node-sublabel="Mode or seed drift" data-node-context="Rejections &amp; Guards" data-node-card=""><title>config_mismatch (2) · Mode or seed drift · Rejections &amp; Guards</title>
+        <g id="node-err_mismatch" data-node-id="err_mismatch" data-node-label="mismatch (2)" tabindex="0" role="button" aria-label="Focus mismatch (2), Config drift, Rejections &amp; Guards" aria-pressed="false" data-node-kind="security" data-node-sublabel="Config drift" data-node-context="Rejections &amp; Guards" data-node-card=""><title>mismatch (2) · Config drift · Rejections &amp; Guards</title>
           
-          <rect x="318" y="549" width="192" height="72" rx="10" class="c-mask"/>
-          <rect x="318" y="549" width="192" height="72" rx="10" class="c-security" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="lock" class="semantic-sigil s-security" transform="translate(333.6666666666667 573.6666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="342" y="562" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="342" y="562" width="176" height="72" rx="10" class="c-security" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="lock" class="semantic-sigil s-security" transform="translate(357.6666666666667 586.6666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <rect x="2.5" y="7" width="11" height="7.5" rx="1.8"/><path d="M5 7V4.5a3 3 0 0 1 6 0V7m-3 3v1.6"/>
           </g>
-          <text data-node-label="" x="370" y="580.5" class="t-primary" font-size="11.2" font-weight="600" text-anchor="start" data-card-width="130">config_mismatch (2)</text>
-          <text x="370" y="597.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="130">Mode or seed drift</text>
+          <text data-node-label="" x="394" y="593.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">mismatch (2)</text>
+          <text x="394" y="610.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114">Config drift</text>
         </g>
 
-        <g id="node-err_chrome" data-node-id="err_chrome" data-node-label="Chrome Connect Error" tabindex="0" role="button" aria-label="Focus Chrome Connect Error, Debug off / locked, Rejections &amp; Guards" aria-pressed="false" data-node-kind="security" data-node-sublabel="Debug off / locked" data-node-context="Rejections &amp; Guards" data-node-card=""><title>Chrome Connect Error · Debug off / locked · Rejections &amp; Guards</title>
+        <g id="node-err_chrome" data-node-id="err_chrome" data-node-label="Connect Error" tabindex="0" role="button" aria-label="Focus Connect Error, Debug off / invalid, Rejections &amp; Guards" aria-pressed="false" data-node-kind="security" data-node-sublabel="Debug off / invalid" data-node-context="Rejections &amp; Guards" data-node-card=""><title>Connect Error · Debug off / invalid · Rejections &amp; Guards</title>
           
-          <rect x="542" y="549" width="200" height="72" rx="10" class="c-mask"/>
-          <rect x="542" y="549" width="200" height="72" rx="10" class="c-security" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="failure" class="semantic-sigil s-security" transform="translate(557.6666666666666 573.6666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="550" y="562" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="550" y="562" width="176" height="72" rx="10" class="c-security" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="failure" class="semantic-sigil s-security" transform="translate(565.6666666666666 586.6666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <circle cx="8" cy="8" r="5.3"/>
             <path d="m5.7 5.7 4.6 4.6m0-4.6-4.6 4.6"/>
           </g>
-          <text data-node-label="" x="594" y="580.5" class="t-primary" font-size="11.1" font-weight="600" text-anchor="start" data-card-width="138">Chrome Connect Error</text>
-          <text x="594" y="597.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="138">Debug off / locked</text>
+          <text data-node-label="" x="602" y="586.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Connect Error</text>
+          <text x="602" y="610.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114"><tspan x="602" dy="-7">Debug off / </tspan><tspan x="602" dy="14">invalid</tspan></text>
         </g>
 
-        <g id="node-err_tab" data-node-id="err_tab" data-node-label="tab_gone / not_owned" tabindex="0" role="button" aria-label="Focus tab_gone / not_owned, No silent fallback, Rejections &amp; Guards" aria-pressed="false" data-node-kind="security" data-node-sublabel="No silent fallback" data-node-context="Rejections &amp; Guards" data-node-card=""><title>tab_gone / not_owned · No silent fallback · Rejections &amp; Guards</title>
+        <g id="node-err_tab" data-node-id="err_tab" data-node-label="Gated / Gone" tabindex="0" role="button" aria-label="Focus Gated / Gone, Fail closed, Rejections &amp; Guards" aria-pressed="false" data-node-kind="security" data-node-sublabel="Fail closed" data-node-context="Rejections &amp; Guards" data-node-card=""><title>Gated / Gone · Fail closed · Rejections &amp; Guards</title>
           
-          <rect x="1161" y="549" width="200" height="72" rx="10" class="c-mask"/>
-          <rect x="1161" y="549" width="200" height="72" rx="10" class="c-security" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-11;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-security" transform="translate(1176.6666666666667 573.6666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+          <rect x="1121" y="562" width="176" height="72" rx="10" class="c-mask"/>
+          <rect x="1121" y="562" width="176" height="72" rx="10" class="c-security" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-11;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="stop" class="semantic-sigil s-security" transform="translate(1136.6666666666667 586.6666666666666) scale(1.4166666666666667)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <circle cx="8" cy="8" r="5.3"/>
             <rect x="6.1" y="6.1" width="3.8" height="3.8" rx=".5" class="sigil-fill"/>
           </g>
-          <text data-node-label="" x="1213" y="580.5" class="t-primary" font-size="11.3" font-weight="600" text-anchor="start" data-card-width="138">tab_gone / not_owned</text>
-          <text x="1213" y="597.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="138">No silent fallback</text>
+          <text data-node-label="" x="1173" y="593.5" class="t-primary" font-size="13.5" font-weight="600" text-anchor="start" data-card-width="114">Gated / Gone</text>
+          <text x="1173" y="610.5" class="t-muted" font-size="11" text-anchor="start" data-card-width="114">Fail closed</text>
         </g>
 
         <!-- Edge labels -->
         <g data-edge-from="connect_chrome" data-edge-to="err_chrome" data-edge-label="Missing or locked" data-edge-key="0" data-edge-id="e_connect_err" data-edge-authored-index="7">
-          <rect x="607.5" y="484" width="69" height="37" rx="8" class="c-mask c-pill c-pill-security" data-pill-multiline=""/>
-          <text x="642" y="505.5" class="t-edge-security" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="642" dy="-7.5">Missing </tspan><tspan x="642" dy="15">or locked</tspan></text>
+          <rect x="603.5" y="497" width="69" height="37" rx="8" class="c-mask c-pill c-pill-security" data-pill-multiline=""/>
+          <text x="638" y="518.5" class="t-edge-security" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="638" dy="-7.5">Missing </tspan><tspan x="638" dy="15">or locked</tspan></text>
         </g>
         <g data-edge-from="connect_chrome" data-edge-to="pin_tab" data-edge-label="Connected" data-edge-key="1" data-edge-id="e_connect_pin" data-edge-authored-index="8">
-          <rect x="754" y="405" width="69" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="788.5" y="419.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Connected</text>
+          <rect x="738" y="418" width="69" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
+          <text x="772.5" y="432.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Connected</text>
         </g>
-        <g data-edge-from="parse_req" data-edge-to="err_args" data-edge-label="Mode conflict" data-edge-key="2" data-edge-id="e_parse_err" data-edge-authored-index="1">
-          <rect x="20.5" y="635" width="91" height="22" rx="11" class="c-mask c-pill c-pill-security"/>
-          <text x="66" y="649.85" class="t-edge-security" font-size="11" font-weight="500" text-anchor="middle">Mode conflict</text>
+        <g data-edge-from="parse_req" data-edge-to="err_args" data-edge-label="Conflict / bad slug" data-edge-key="2" data-edge-id="e_parse_err" data-edge-authored-index="1">
+          <rect x="209" y="366.5" width="74" height="37" rx="8" class="c-mask c-pill c-pill-security" data-pill-multiline=""/>
+          <text x="246" y="388" class="t-edge-security" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="246" dy="-7.5">Conflict / </tspan><tspan x="246" dy="15">bad slug</tspan></text>
         </g>
         <g data-edge-from="parse_req" data-edge-to="probe_ipc" data-edge-label="Valid flags" data-edge-key="3" data-edge-id="e_parse_probe" data-edge-authored-index="0">
-          <rect x="218" y="80" width="80" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="258" y="94.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Valid flags</text>
+          <rect x="242" y="80" width="80" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
+          <text x="282" y="94.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Valid flags</text>
         </g>
         <g data-edge-from="pin_tab" data-edge-to="mark_ready" data-edge-label="Target pinned" data-edge-key="4" data-edge-id="e_pin_ready" data-edge-authored-index="9">
-          <rect x="846" y="348" width="91" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="891.5" y="362.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Target pinned</text>
+          <rect x="818" y="309.25" width="91" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
+          <text x="863.5" y="324.1" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Target pinned</text>
         </g>
         <g data-edge-from="probe_ipc" data-edge-to="spawn_bind" data-edge-label="Absent or restart" data-edge-key="5" data-edge-detail="Spawns detached daemon if absent, or sends retain_target shutdown on version mismatch." data-edge-id="e_probe_spawn" data-edge-authored-index="2">
-          <rect x="443.5" y="241.5" width="69" height="37" rx="8" class="c-mask c-pill c-pill-emphasis" data-pill-multiline=""/>
-          <text x="478" y="263" class="t-edge-emphasis" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="478" dy="-7.5">Absent or </tspan><tspan x="478" dy="15">restart</tspan></text>
+          <rect x="455.5" y="241.5" width="69" height="37" rx="8" class="c-mask c-pill c-pill-emphasis" data-pill-multiline=""/>
+          <text x="490" y="263" class="t-edge-emphasis" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="490" dy="-7.5">Absent or </tspan><tspan x="490" dy="15">restart</tspan></text>
         </g>
         <g data-edge-from="probe_ipc" data-edge-to="validate_cfg" data-edge-label="Live &amp; version match" data-edge-key="6" data-edge-id="e_probe_validate" data-edge-authored-index="3">
-          <rect x="645.5" y="65" width="58" height="52" rx="8" class="c-mask c-pill c-pill-default" data-pill-multiline=""/>
-          <text x="674.5" y="94" class="t-edge-default" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="674.5" dy="-15">Live &amp; </tspan><tspan x="674.5" dy="15">version </tspan><tspan x="674.5" dy="15">match</tspan></text>
+          <rect x="641.5" y="65" width="58" height="52" rx="8" class="c-mask c-pill c-pill-default" data-pill-multiline=""/>
+          <text x="670.5" y="94" class="t-edge-default" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="670.5" dy="-15">Live &amp; </tspan><tspan x="670.5" dy="15">version </tspan><tspan x="670.5" dy="15">match</tspan></text>
         </g>
         <g data-edge-from="mark_ready" data-edge-to="serve_cmds" data-edge-label="Ready marker" data-edge-key="7" data-edge-id="e_ready_serve" data-edge-authored-index="10">
-          <rect x="1055" y="249" width="86" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="1098" y="263.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Ready marker</text>
+          <rect x="1015" y="249" width="86" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
+          <text x="1058" y="263.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Ready marker</text>
         </g>
-        <g data-edge-from="serve_cmds" data-edge-to="err_tab" data-edge-label="Closed / foreign" data-edge-key="8" data-edge-id="e_serve_err" data-edge-authored-index="11">
-          <rect x="1229.5" y="406" width="63" height="37" rx="8" class="c-mask c-pill c-pill-security" data-pill-multiline=""/>
-          <text x="1261" y="427.5" class="t-edge-security" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="1261" dy="-7.5">Closed / </tspan><tspan x="1261" dy="15">foreign</tspan></text>
+        <g data-edge-from="serve_cmds" data-edge-to="err_tab" data-edge-label="Closed / gated" data-edge-key="8" data-edge-id="e_serve_err" data-edge-authored-index="11">
+          <rect x="1160.5" y="420" width="97" height="22" rx="11" class="c-mask c-pill c-pill-security"/>
+          <text x="1209" y="434.85" class="t-edge-security" font-size="11" font-weight="500" text-anchor="middle">Closed / gated</text>
         </g>
         <g data-edge-from="serve_cmds" data-edge-to="teardown" data-edge-label="Close / idle" data-edge-key="9" data-edge-id="e_serve_teardown" data-edge-authored-index="12">
-          <rect x="1373" y="249" width="86" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="1416" y="263.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Close / idle</text>
+          <rect x="1309" y="249" width="86" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
+          <text x="1352" y="263.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Close / idle</text>
         </g>
-        <g data-edge-from="spawn_bind" data-edge-to="connect_chrome" data-edge-label="Resolve WS URL" data-edge-key="10" data-edge-id="e_spawn_connect" data-edge-authored-index="6">
-          <rect x="531" y="348" width="97" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="579.5" y="362.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Resolve WS URL</text>
+        <g data-edge-from="spawn_bind" data-edge-to="connect_chrome" data-edge-label="Preset OK, resolve WS" data-edge-key="10" data-edge-id="e_spawn_connect" data-edge-authored-index="6">
+          <rect x="601" y="328" width="74" height="37" rx="8" class="c-mask c-pill c-pill-emphasis" data-pill-multiline=""/>
+          <text x="638" y="349.5" class="t-edge-emphasis" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="638" dy="-7.5">Preset OK, </tspan><tspan x="638" dy="15">resolve WS</tspan></text>
         </g>
         <g data-edge-from="teardown" data-edge-to="cleanup_chrome" data-edge-label="Cleanup" data-edge-key="11" data-edge-id="e_teardown_cleanup" data-edge-authored-index="13">
-          <rect x="1497" y="348" width="58" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="1526" y="362.85" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Cleanup</text>
+          <rect x="1439" y="309.25" width="58" height="22" rx="11" class="c-mask c-pill c-pill-emphasis"/>
+          <text x="1468" y="324.1" class="t-edge-emphasis" font-size="11" font-weight="500" text-anchor="middle">Cleanup</text>
         </g>
-        <g data-edge-from="validate_cfg" data-edge-to="err_mismatch" data-edge-label="Mode / seed drift" data-edge-key="12" data-edge-id="e_validate_err" data-edge-authored-index="5">
-          <rect x="1012.5" y="634" width="74" height="37" rx="8" class="c-mask c-pill c-pill-security" data-pill-multiline=""/>
-          <text x="1049.5" y="655.5" class="t-edge-security" font-size="10.5" font-weight="500" text-anchor="middle"><tspan x="1049.5" dy="-7.5">Mode / </tspan><tspan x="1049.5" dy="15">seed drift</tspan></text>
+        <g data-edge-from="validate_cfg" data-edge-to="err_mismatch" data-edge-label="Config drift" data-edge-key="12" data-edge-id="e_validate_err" data-edge-authored-index="5">
+          <rect x="980.5" y="647" width="86" height="22" rx="11" class="c-mask c-pill c-pill-security"/>
+          <text x="1023.5" y="661.85" class="t-edge-security" font-size="11" font-weight="500" text-anchor="middle">Config drift</text>
         </g>
         <g data-edge-from="validate_cfg" data-edge-to="serve_cmds" data-edge-label="Config valid" data-edge-key="13" data-edge-id="e_validate_serve" data-edge-authored-index="4">
-          <rect x="1109" y="100" width="86" height="22" rx="11" class="c-mask c-pill c-pill-default"/>
-          <text x="1152" y="114.85" class="t-edge-default" font-size="11" font-weight="500" text-anchor="middle">Config valid</text>
+          <rect x="1063" y="100" width="86" height="22" rx="11" class="c-mask c-pill c-pill-default"/>
+          <text x="1106" y="114.85" class="t-edge-default" font-size="11" font-weight="500" text-anchor="middle">Config valid</text>
         </g>
 
         <!-- Legend -->
-        <line x1="16" y1="683" x2="1673" y2="683" class="grid-footer-rule"/>
+        <line x1="40" y1="681" x2="1605" y2="681" class="grid-footer-rule"/>
         <g data-legend="">
-          <text x="16" y="711" class="t-muted" font-size="12" font-weight="650">Legend</text>
-          <g data-legend-semantic-kind="frontend" data-legend-x="75" data-legend-baseline="711" data-legend-width="93">
-            <rect x="75" y="702" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
-            <text x="97" y="711" class="t-muted" font-size="11.5" font-weight="500">User UI</text>
+          <text x="40" y="709" class="t-muted" font-size="12" font-weight="650">Legend</text>
+          <g data-legend-semantic-kind="frontend" data-legend-x="99" data-legend-baseline="709" data-legend-width="93">
+            <rect x="99" y="700" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
+            <text x="121" y="709" class="t-muted" font-size="11.5" font-weight="500">User UI</text>
           </g>
-          <g data-legend-semantic-kind="backend" data-legend-x="182" data-legend-baseline="711" data-legend-width="79">
-            <rect x="182" y="702" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
-            <text x="204" y="711" class="t-muted" font-size="11.5" font-weight="500">Logic</text>
+          <g data-legend-semantic-kind="backend" data-legend-x="206" data-legend-baseline="709" data-legend-width="79">
+            <rect x="206" y="700" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
+            <text x="228" y="709" class="t-muted" font-size="11.5" font-weight="500">Logic</text>
           </g>
-          <g data-legend-semantic-kind="security" data-legend-x="275" data-legend-baseline="711" data-legend-width="129">
-            <rect x="275" y="702" width="16" height="10" rx="2.5" class="c-security" stroke-width="1"/>
-            <text x="297" y="711" class="t-muted" font-size="11.5" font-weight="500">Gate / error</text>
+          <g data-legend-semantic-kind="security" data-legend-x="299" data-legend-baseline="709" data-legend-width="129">
+            <rect x="299" y="700" width="16" height="10" rx="2.5" class="c-security" stroke-width="1"/>
+            <text x="321" y="709" class="t-muted" font-size="11.5" font-weight="500">Gate / error</text>
           </g>
-          <g data-legend-semantic-kind="database" data-legend-x="418" data-legend-baseline="711" data-legend-width="129">
-            <rect x="418" y="702" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
-            <text x="440" y="711" class="t-muted" font-size="11.5" font-weight="500">Data / state</text>
+          <g data-legend-semantic-kind="database" data-legend-x="442" data-legend-baseline="709" data-legend-width="129">
+            <rect x="442" y="700" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
+            <text x="464" y="709" class="t-muted" font-size="11.5" font-weight="500">Data / state</text>
           </g>
-          <g data-legend-semantic-kind="external" data-legend-x="561" data-legend-baseline="711" data-legend-width="150">
-            <rect x="561" y="702" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
-            <text x="583" y="711" class="t-muted" font-size="11.5" font-weight="500">External system</text>
+          <g data-legend-semantic-kind="external" data-legend-x="585" data-legend-baseline="709" data-legend-width="150">
+            <rect x="585" y="700" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
+            <text x="607" y="709" class="t-muted" font-size="11.5" font-weight="500">External system</text>
           </g>
         </g>
-      <text x="16" y="774" style="white-space: pre; font-size: 13px; fill: var(--text);">1. e_probe_spawn · probe_ipc → spawn_bind — Absent or restart — Spawns detached daemon if absent, or sends retain_target shutdown on version mismatch.</text></svg>
+      <text x="16" y="772" style="white-space: pre; font-size: 13px; fill: var(--text);">1. e_probe_spawn · probe_ipc → spawn_bind — Absent or restart — Spawns detached daemon if absent, or sends retain_target shutdown on version mismatch.</text></svg>

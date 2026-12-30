@@ -15,9 +15,10 @@ description: 面向 AI Agent 的浏览器操作闭环：内置版本同步技能
 ```bash
 manual-browser skills list
 manual-browser skills get core
+manual-browser skills get preset-author
 ```
 
-使用 `skills get core` 可确保 Agent 提示词中的命令、参数与错误码与当前安装的二进制版本完全一致。
+使用 `skills get core`（编写或调整声明式站点预设时配合 `skills get preset-author`）可确保 Agent 提示词中的命令、参数与错误码与当前安装的二进制版本完全一致。
 
 ---
 
@@ -26,7 +27,7 @@ manual-browser skills get core
 <ArchifyDiagram
   name="ai-agent-loop"
   alt="AI Agent 浏览器操作闭环"
-  caption="覆盖导航、零延迟快照、可选离屏标注截图、受保护拟人交互、增量差异观察与 tab_gone / stale_ref / occluded 结构化恢复的完整闭环。"
+  caption="覆盖导航、零延迟快照、站点预设交接与限流检查、可选离屏标注截图、受保护拟人交互、增量差异观察与结构化错误恢复的完整闭环。"
   eager
 />
 
@@ -62,6 +63,17 @@ manual-browser --json screenshot --annotate
 - 通过 `Page.captureScreenshot` 采集原始 PNG。
 - 绘制前会刷新实时元素包围盒、文档滚动偏移以及宽页 DPR，随后在 Rust 内存缓冲区中直接解码并用内置点阵像素字体绘制 `@eN` 边框与标签——**不向网页注入任何 CSS 或 DOM 节点**。
 - 省略 `[path]` 时，默认保存到 `$MANUAL_BROWSER_HOME/screenshots/<session>-<timestamp>.png`，并在 `--json` 模式下返回 `{ "path", "width", "height", "annotated" }`，避免在上下文中输出冗长的 base64 字符串。
+
+---
+
+## 站点预设与人工交接
+
+在已授权 Web 应用上执行重复工作流时，可通过 `--preset <name>` 显式绑定或按主机名自动匹配 [站点预设](/zh/guide/site-presets)：
+
+- 当包含 `guide.md` 的预设首次附着时，`meta.preset_guide_hint: true` 会提示运行 `manual-browser preset guide <name>`。
+- **`handoff_required`：** 当前存在登录、双因素验证、结账或人工验证关卡（含跨域 OOPIF 内部）。请提示用户在 Chrome 中亲自完成并确认后，再执行 `manual-browser preset resume`。
+- **`preset_rate_limited`：** 请遵循 `error.details.retry_after_ms`（或会话上限提示）等待后再重试。
+- **`preset_blocked`：** 目标 URL、域名或操作被当前预设策略拒绝。
 
 ---
 
@@ -113,3 +125,5 @@ manual-browser --json screenshot --annotate
   }
 }
 ```
+
+启用站点预设或探索记录时，`meta` 还会按需包含可选字段（未启用时省略）：`preset`、`preset_binding`（`"explicit"` 或 `"auto"`）、`preset_guide_hint`、`handoff_required`、`exploring` 与 `warnings`（例如 `preset_invalid_skipped`）。

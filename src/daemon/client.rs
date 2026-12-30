@@ -262,12 +262,23 @@ async fn spawn_detached_daemon(opts: DaemonStartOpts) -> Result<(), AppError> {
     cmd.arg("__daemon")
         .arg("--session")
         .arg(opts.session.as_str())
-        .arg("--pace")
-        .arg(opts.pace.as_str())
         .arg("--connect-timeout")
         .arg(opts.connect_timeout_ms.to_string())
         .arg("--idle-timeout-secs")
         .arg(opts.idle_timeout_secs.to_string());
+
+    if let Some(pace) = opts.explicit_pace {
+        cmd.arg("--pace").arg(pace.as_str());
+    }
+    if let Some(ref preset) = opts.preset {
+        cmd.arg("--preset").arg(preset);
+    }
+    if opts.exploring {
+        cmd.arg("--explore");
+    }
+    if let Some(ref project_dir) = opts.project_presets_dir {
+        cmd.arg("--project-presets-dir").arg(project_dir);
+    }
 
     match &opts.connection_mode {
         ConnectionMode::DefaultReuse => {}

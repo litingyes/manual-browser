@@ -15,9 +15,10 @@ Load the embedded workflow guide directly from the CLI:
 ```bash
 manual-browser skills list
 manual-browser skills get core
+manual-browser skills get preset-author
 ```
 
-Using `skills get core` keeps your agent's prompt synchronized with the exact CLI commands, error codes, and flags of the installed binary.
+Using `skills get core` (and `skills get preset-author` when creating or refining declarative site presets) keeps your agent's prompt synchronized with the exact CLI commands, error codes, and flags of the installed binary.
 
 ---
 
@@ -26,7 +27,7 @@ Using `skills get core` keeps your agent's prompt synchronized with the exact CL
 <ArchifyDiagram
   name="ai-agent-loop"
   alt="AI Agent Browser Loop"
-  caption="Core agent observe–act–delta cycle with optional zero-DOM annotated screenshots and structured recovery paths for tab_gone, stale_ref, and occluded errors."
+  caption="Core agent observe–act–delta cycle with site-preset handoff/rate-limit checks, optional zero-DOM annotated screenshots, and structured recovery paths."
   eager
 />
 
@@ -62,6 +63,17 @@ manual-browser --json screenshot --annotate
 - Captures a raw PNG via `Page.captureScreenshot`.
 - Refreshes live element bounding boxes, document scroll offsets, and wide-page DPR before drawing `@eN` boxes and pixel-font badges directly onto the offscreen RGBA buffer—**zero CSS or DOM nodes are injected into the page**.
 - When `[path]` is omitted, saves the PNG under `$MANUAL_BROWSER_HOME/screenshots/<session>-<timestamp>.png` and returns `{ "path", "width", "height", "annotated" }` instead of flooding agent context with raw base64.
+
+---
+
+## Site Presets & Human Handoff
+
+When interacting repeatedly with an authorized web app, attach a declarative [Site Preset](/guide/site-presets) explicitly with `--preset <name>` or rely on hostname auto-matching:
+
+- When a preset with `guide.md` attaches, `meta.preset_guide_hint: true` prompts you to read `manual-browser preset guide <name>`.
+- **`handoff_required`:** A sign-in, 2FA, checkout, or verification gate is active (including inside cross-origin OOPIFs). Ask the user to complete the step directly in Chrome, wait for confirmation, then run `manual-browser preset resume`.
+- **`preset_rate_limited`:** Respect `error.details.retry_after_ms` (or the session cap message) before retrying.
+- **`preset_blocked`:** The target URL, domain, or action is disallowed by the active preset's policy.
 
 ---
 
@@ -113,3 +125,5 @@ Error:
   }
 }
 ```
+
+When presets or exploration recording are active, `meta` also includes optional fields (omitted when unset): `preset`, `preset_binding` (`"explicit"` or `"auto"`), `preset_guide_hint`, `handoff_required`, `exploring`, and `warnings` (e.g., `preset_invalid_skipped`).

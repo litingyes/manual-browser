@@ -7,7 +7,8 @@ use manual_browser::config::PacePreset;
 use manual_browser::error::ErrorCode;
 use manual_browser::human::{CdpInputDriver, HumanEngine};
 use manual_browser::snapshot::{
-    SnapshotOpts, SnapshotStore, capture_snapshot, resolve_and_guard_target,
+    SnapshotOpts, SnapshotStore, capture_snapshot, collect_focused_ax_node, collect_page_signals,
+    resolve_and_guard_target,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -1392,5 +1393,292 @@ async fn test_guard_hit_test_adds_per_session_scroll_offsets() {
         (280.0..=320.0).contains(&guarded.target_point.1),
         "unexpected y={}",
         guarded.target_point.1
+    );
+}
+
+#[tokio::test]
+async fn test_collect_page_signals_cross_frame_and_detached_oopif() {
+    let server = MockCdpServer::start(|call| {
+        assert!(
+            !call.method.starts_with("Runtime."),
+            "clean CDP invariant violated: {}",
+            call.method
+        );
+        match (call.session_id.as_deref(), call.method.as_str()) {
+            (Some("sess-main"), "Page.getFrameTree") => Ok(json!({
+                "frameTree": {
+                    "frame": { "id": "frame-main", "url": "https://app.example/home" },
+                    "childFrames": [
+                        {
+                            "frame": { "id": "frame-same-origin", "url": "https://app.example/embed" },
+                            "childFrames": []
+                        },
+                        {
+                            "frame": { "id": "frame-child", "url": "https://pay.example/frame" },
+                            "childFrames": []
+                        }
+                    ]
+                }
+            })),
+            (Some("sess-main"), "Accessibility.getFullAXTree") => {
+                let fid = call.params.get("frameId").and_then(Value::as_str);
+                match fid {
+                    None => Ok(json!({
+                        "nodes": [
+                            { "nodeId": "m1", "role": { "value": "heading" }, "name": { "value": "Main Dashboard" } },
+                            { "nodeId": "m2", "ignored": true, "role": { "value": "StaticText" }, "name": { "value": "Ignored" } }
+                        ]
+                    })),
+                    Some("frame-same-origin") => Ok(json!({
+                        "nodes": [
+                            { "nodeId": "s1", "role": { "value": "StaticText" }, "name": { "value": "Same Origin Notice" } }
+                        ]
+                    })),
+                    _ => Ok(json!({ "nodes": [] })),
+                }
+            }
+            (Some("sess-child"), "Accessibility.getFullAXTree") => Ok(json!({
+                "nodes": [
+                    { "nodeId": "c1", "role": { "value": "alertdialog" }, "name": { "value": "Verify you are human" } },
+                    { "nodeId": "c2", "role": { "value": "checkbox" }, "name": { "value": "I am not a robot" } }
+                ]
+            })),
+            (Some("sess-detached"), "Accessibility.getFullAXTree") => {
+                Err((-32001, "Session with given id not found.".to_string()))
+            }
+            _ => Ok(json!({})),
+        }
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let mut tree = make_tree_with_oopif();
+    tree.apply_event(&manual_browser::cdp::CdpEvent {
+        method: "Target.attachedToTarget".to_string(),
+        session_id: Some("sess-main".to_string()),
+        params: json!({
+            "sessionId": "sess-detached",
+            "targetInfo": {
+                "targetId": "frame-detached",
+                "type": "iframe",
+                "url": "https://detached.example/widget"
+            }
+        }),
+    });
+
+    let signals = collect_page_signals(&cdp, &tree).await.unwrap();
+    assert!(
+        signals
+            .urls
+            .contains(&"https://app.example/home".to_string())
+    );
+    assert!(
+        signals
+            .urls
+            .contains(&"https://app.example/embed".to_string())
+    );
+    assert!(
+        signals
+            .urls
+            .contains(&"https://checkout.example/embed".to_string())
+    );
+    assert!(
+        signals
+            .urls
+            .contains(&"https://pay.example/frame".to_string())
+    );
+    assert!(
+        signals
+            .urls
+            .contains(&"https://detached.example/widget".to_string())
+    );
+    assert_eq!(
+        signals.ax_texts,
+        vec![
+            "Main Dashboard",
+            "Same Origin Notice",
+            "Verify you are human",
+            "I am not a robot",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_collect_page_signals_main_session_gone_propagates() {
+    let server =
+        MockCdpServer::start(
+            |call| match (call.session_id.as_deref(), call.method.as_str()) {
+                (Some("sess-main"), "Page.getFrameTree") => {
+                    Err((-32001, "Session with given id not found.".to_string()))
+                }
+                (Some("sess-main"), "Accessibility.getFullAXTree") => Ok(json!({ "nodes": [] })),
+                _ => Ok(json!({})),
+            },
+        )
+        .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    let err = collect_page_signals(&cdp, &tree).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::CdpError);
+}
+
+#[tokio::test]
+async fn test_collect_focused_ax_node_cross_frame_and_main_session_gone() {
+    let server = MockCdpServer::start(|call| {
+        assert!(
+            !call.method.starts_with("Runtime."),
+            "clean CDP invariant violated: {}",
+            call.method
+        );
+        match (call.session_id.as_deref(), call.method.as_str()) {
+            (Some("sess-main"), "Page.getFrameTree") => Ok(json!({
+                "frameTree": {
+                    "frame": { "id": "frame-main", "url": "https://app.example/home" },
+                    "childFrames": []
+                }
+            })),
+            (Some("sess-main"), "Accessibility.getFullAXTree") => Ok(json!({
+                "nodes": [
+                    {
+                        "nodeId": "m1",
+                        "role": { "value": "button" },
+                        "name": { "value": "Unfocused" },
+                        "properties": [{ "name": "focused", "value": { "value": false } }]
+                    }
+                ]
+            })),
+            (Some("sess-detached"), "Accessibility.getFullAXTree") => {
+                Err((-32001, "Session with given id not found.".to_string()))
+            }
+            (Some("sess-child"), "Accessibility.getFullAXTree") => Ok(json!({
+                "nodes": [
+                    {
+                        "nodeId": "c1",
+                        "role": { "value": "textbox" },
+                        "name": { "value": "Prompt" },
+                        "properties": [{ "name": "focused", "value": { "value": true } }]
+                    }
+                ]
+            })),
+            _ => Ok(json!({})),
+        }
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let mut tree = make_tree_with_oopif();
+    tree.apply_event(&manual_browser::cdp::CdpEvent {
+        method: "Target.attachedToTarget".to_string(),
+        session_id: Some("sess-main".to_string()),
+        params: json!({
+            "sessionId": "sess-detached",
+            "targetInfo": {
+                "targetId": "frame-detached",
+                "type": "iframe",
+                "url": "https://detached.example/widget"
+            }
+        }),
+    });
+
+    let focused = collect_focused_ax_node(&cdp, &tree).await.unwrap();
+    assert_eq!(focused, Some(("textbox".to_string(), "Prompt".to_string())));
+
+    // Now verify main-session-gone error propagates.
+    let gone_server =
+        MockCdpServer::start(|_call| Err((-32001, "Session with given id not found.".to_string())))
+            .await;
+    let gone_cdp = CdpClient::connect(&gone_server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let gone_tree = FrameSessionTree::new("tab-1", "sess-main", "frame-main");
+    let err = collect_focused_ax_node(&gone_cdp, &gone_tree)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::CdpError);
+}
+
+#[tokio::test]
+async fn test_capture_snapshot_populates_observed_signals() {
+    let server = MockCdpServer::start(|call| {
+        assert!(
+            !call.method.starts_with("Runtime."),
+            "clean CDP invariant violated: {}",
+            call.method
+        );
+        match (call.session_id.as_deref(), call.method.as_str()) {
+            (Some("sess-main"), "Page.getNavigationHistory") => {
+                Ok(nav_history_json("https://shop.example/pay", "Checkout"))
+            }
+            (Some("sess-main"), "Page.getFrameTree") => Ok(json!({
+                "frameTree": {
+                    "frame": { "id": "frame-main", "url": "https://shop.example/pay" },
+                    "childFrames": [{
+                        "frame": { "id": "frame-sub", "url": "https://shop.example/terms" },
+                        "childFrames": []
+                    }]
+                }
+            })),
+            (Some("sess-main"), "Page.getLayoutMetrics") => Ok(layout_metrics_json()),
+            (Some("sess-main"), "Accessibility.getFullAXTree") => {
+                match call.params.get("frameId").and_then(Value::as_str) {
+                    None => Ok(json!({
+                        "nodes": [
+                            { "nodeId": "m1", "role": { "value": "RootWebArea" }, "name": { "value": "Checkout" }, "childIds": ["m2"] },
+                            { "nodeId": "m2", "role": { "value": "heading" }, "name": { "value": "Order Summary" } }
+                        ]
+                    })),
+                    Some("frame-sub") => Ok(json!({
+                        "nodes": [
+                            { "nodeId": "s1", "role": { "value": "StaticText" }, "name": { "value": "Terms apply" } }
+                        ]
+                    })),
+                    _ => Ok(json!({ "nodes": [] })),
+                }
+            }
+            (Some("sess-main"), "DOM.getFrameOwner") => Ok(json!({ "backendNodeId": 500 })),
+            (Some("sess-main"), "DOM.getBoxModel") => Ok(json!({
+                "model": { "content": [0.0, 0.0, 400.0, 0.0, 400.0, 300.0, 0.0, 300.0] }
+            })),
+            (Some("sess-child"), "Accessibility.getFullAXTree") => Ok(json!({
+                "nodes": [
+                    { "nodeId": "c1", "role": { "value": "dialog" }, "name": { "value": "Sign in to pay" } }
+                ]
+            })),
+            _ => Ok(json!({})),
+        }
+    })
+    .await;
+
+    let cdp = CdpClient::connect(&server.ws_url, Duration::from_secs(5), None)
+        .await
+        .unwrap();
+    let tree = make_tree_with_oopif();
+    let mut store = SnapshotStore::new();
+    let res = capture_snapshot(&cdp, &tree, &mut store, SnapshotOpts::default())
+        .await
+        .unwrap();
+
+    assert!(
+        res.observed_urls
+            .contains(&"https://shop.example/pay".to_string())
+    );
+    assert!(
+        res.observed_urls
+            .contains(&"https://shop.example/terms".to_string())
+    );
+    assert!(
+        res.observed_urls
+            .contains(&"https://checkout.example/embed".to_string())
+    );
+    assert_eq!(
+        res.observed_ax_texts,
+        vec!["Order Summary", "Terms apply", "Sign in to pay"]
     );
 }

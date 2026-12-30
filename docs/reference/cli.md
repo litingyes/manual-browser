@@ -20,6 +20,8 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 | `--timeout <ms>` | — | `30000` | Timeout for command execution and `wait --text` |
 | `--seed <u64>` | — | OS entropy | Deterministic RNG seed bound at session creation |
 | `--json` | — | `false` | Emit machine-readable JSON `{ ok, data, meta }` / `{ ok: false, error, meta }` |
+| `--preset <name>` | `MANUAL_BROWSER_PRESET` | — | Bind an explicit site preset by name (overrides host auto-matching) |
+| `--explore` | — | `false` | Record a sanitized exploration journal (`$MANUAL_BROWSER_HOME/explore/<session>.jsonl`) and default pace to `careful` |
 
 ---
 
@@ -70,11 +72,25 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 - `status` — Show active daemon PID, version, connection mode, pace, attention state, pinned `target_id`, `last_url`, `seed`, and cursor `(x, y)`. Never cold-spawns a daemon if no session is running.
 - `close [--all] [--keep-tab]` — Close the current session (or all active sessions with `--all`). Pass `--keep-tab` (without `--all`) to leave externally owned tabs open when detaching. Never cold-spawns a daemon if no session is running.
 
+### Site Presets & Exploration
+
+- `preset list` — List discovered project (`.manual-browser/presets/`) and user-global (`$MANUAL_BROWSER_HOME/presets/`) presets, including invalid entries.
+- `preset show <name>` — Inspect compiled rules, file paths, validation state, and live session usage when a matching daemon is running.
+- `preset guide <name>` — Print the preset's `guide.md` agent playbook.
+- `preset init <name> [--domain <host>] [--project | --user] [--force]` — Initialize a starter `preset.toml` + `guide.md` directory (`--domain` defaults to `example.com`).
+- `preset validate [name]` — Validate one preset or all discovered presets; exits `2` (`preset_invalid`) on any error.
+- `preset resume` — Re-check all live owned tabs and resume after a `handoff_required` pause (fails without spawning a daemon if the session is stopped).
+- `preset explore start [--fresh]` — Enable exploration journal recording on the active session (`--fresh` truncates any existing journal first).
+- `preset explore stop` — Stop exploration recording on the active session.
+- `preset explore status` — Show live exploration recording state, journal path, event count, and effective pace.
+- `preset explore summary [--from-session <session>]` — Summarize a recorded exploration journal (defaults to `--session`).
+- `preset draft <name> [--from-session <session>] [--project | --user] [--force]` — Synthesize a starter preset from a sanitized exploration journal.
+
 ### Diagnostics & Embedded Skills
 
 - `doctor` — Inspect `home_dir`, Chrome binary discovery, default `DevToolsActivePort` readiness (with `ws_path_present` redaction), and active sessions.
 - `skills list` — List embedded agent skills.
-- `skills get <name>` — Print an embedded skill document (e.g., `manual-browser skills get core`).
+- `skills get <name>` — Print an embedded skill document (`core` or `preset-author`).
 
 ---
 
@@ -82,7 +98,7 @@ Both `manual-browser` and `mb` expose the exact same CLI surface.
 
 Passing `--json` outputs a single envelope per command:
 
-- **Success:** `{ "ok": true, "data": <payload>, "meta": { session, target_id, pace, attention_state, elapsed_ms } }`
+- **Success:** `{ "ok": true, "data": <payload>, "meta": { session, target_id, pace, attention_state, elapsed_ms, preset?, preset_binding?, preset_guide_hint?, handoff_required?, exploring?, warnings? } }`
 - **Error:** `{ "ok": false, "error": { code, message, hint?, details? }, "meta": { ... } }`
 
 See [AI Agent Workflows](/guide/ai-agents#json-envelope-format) for full request/response examples.
@@ -93,9 +109,10 @@ See [AI Agent Workflows](/guide/ai-agents#json-envelope-format) for full request
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MANUAL_BROWSER_HOME` | `~/.manual-browser` | State directory for sessions, profiles, temporary isolated dirs, and default screenshots |
+| `MANUAL_BROWSER_HOME` | `~/.manual-browser` | State directory for sessions, profiles, temporary isolated dirs, screenshots, user presets, rolling ledgers, and exploration journals |
 | `MANUAL_BROWSER_SESSION` | `default` | Default `--session` name |
 | `MANUAL_BROWSER_PACE` | `natural` | Default `--pace` preset |
+| `MANUAL_BROWSER_PRESET` | — | Default `--preset` name |
 | `MANUAL_BROWSER_PROFILE` | — | Default `--profile` name or directory |
 | `MANUAL_BROWSER_CHROME_PATH` | — | Explicit Google Chrome executable path |
 | `MANUAL_BROWSER_IDLE_TIMEOUT_SECS` | `1800` | Daemon idle shutdown timeout in seconds (`0` disables idle shutdown) |
@@ -120,3 +137,9 @@ See [AI Agent Workflows](/guide/ai-agents#json-envelope-format) for full request
 | `cdp_error` | `1` | Chrome DevTools Protocol transport or command error | Inspect `error.message` / `details`; retry or restart the session with `close` |
 | `daemon_error` | `1` | Local daemon startup or IPC failure | Run `doctor`, check permissions under `$MANUAL_BROWSER_HOME`, or run `close` |
 | `invalid_args` | `2` | Invalid CLI flags, arguments, or session ID | Check command usage with `--help` and fix conflicting/out-of-range arguments |
+| `preset_not_found` | `2` | Requested site preset (or its `guide.md`) does not exist | Run `preset list` to inspect discovered project and user presets |
+| `preset_invalid` | `2` | Invalid preset name, `preset.toml` syntax/schema/regex error, or broken hot-reload | Run `preset validate [name]` and fix the reported errors |
+| `preset_ambiguous` | `2` | Multiple discovered presets match the target hostname | Pass `--preset <name>` explicitly to select one preset |
+| `preset_blocked` | `1` | Target URL, scheme, domain, or action is blocked by active preset policy | Stay within `allow_domains`, `deny_urls`, and `[[action_rules]]` boundaries |
+| `preset_rate_limited` | `1` | Write budget or `[[action_rules]]` cooldown/cap exceeded | Wait at least `error.details.retry_after_ms` or respect session limits |
+| `handoff_required` | `1` | Human-only gate (login, 2FA, checkout, or verification) or destructive rule active | Complete the step manually in Chrome, then run `preset resume` |

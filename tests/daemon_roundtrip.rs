@@ -624,11 +624,14 @@ fn default_start_opts(session: SessionId, ws_url: &str, pace: PacePreset) -> Dae
     DaemonStartOpts {
         session,
         connection_mode: ConnectionMode::Cdp(ws_url.to_string()),
-        pace,
+        explicit_pace: Some(pace),
         seed: None,
         chrome_path: None,
         connect_timeout_ms: 5000,
         idle_timeout_secs: 60,
+        preset: None,
+        project_presets_dir: None,
+        exploring: false,
     }
 }
 

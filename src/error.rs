@@ -18,6 +18,12 @@ pub enum ErrorCode {
     CdpError,
     DaemonError,
     InvalidArgs,
+    PresetNotFound,
+    PresetInvalid,
+    PresetAmbiguous,
+    PresetBlocked,
+    PresetRateLimited,
+    HandoffRequired,
 }
 
 impl ErrorCode {
@@ -37,13 +43,23 @@ impl ErrorCode {
             Self::CdpError => "cdp_error",
             Self::DaemonError => "daemon_error",
             Self::InvalidArgs => "invalid_args",
+            Self::PresetNotFound => "preset_not_found",
+            Self::PresetInvalid => "preset_invalid",
+            Self::PresetAmbiguous => "preset_ambiguous",
+            Self::PresetBlocked => "preset_blocked",
+            Self::PresetRateLimited => "preset_rate_limited",
+            Self::HandoffRequired => "handoff_required",
         }
     }
 
     /// Returns the CLI process exit code associated with this error category.
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::InvalidArgs | Self::SessionConfigMismatch => 2,
+            Self::InvalidArgs
+            | Self::SessionConfigMismatch
+            | Self::PresetNotFound
+            | Self::PresetInvalid
+            | Self::PresetAmbiguous => 2,
             _ => 1,
         }
     }
@@ -124,6 +140,12 @@ mod tests {
             (ErrorCode::CdpError, "cdp_error", 1),
             (ErrorCode::DaemonError, "daemon_error", 1),
             (ErrorCode::InvalidArgs, "invalid_args", 2),
+            (ErrorCode::PresetNotFound, "preset_not_found", 2),
+            (ErrorCode::PresetInvalid, "preset_invalid", 2),
+            (ErrorCode::PresetAmbiguous, "preset_ambiguous", 2),
+            (ErrorCode::PresetBlocked, "preset_blocked", 1),
+            (ErrorCode::PresetRateLimited, "preset_rate_limited", 1),
+            (ErrorCode::HandoffRequired, "handoff_required", 1),
         ];
 
         for (code, expected_str, expected_exit) in cases {

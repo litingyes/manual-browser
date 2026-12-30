@@ -9,7 +9,7 @@ description: 进程架构、客户端–守护进程 IPC 生命周期、零 Runt
 <ArchifyDiagram
   name="system-architecture"
   alt="manual-browser 系统架构与洁净 CDP 边界"
-  caption="展示 CLI 客户端、持久化会话守护进程（__daemon）、洁净 CDP 守卫（仅放行 8 个域、严禁 Runtime.*）、本地状态目录以及仅限自有标签页的 Chrome 进程边界。"
+  caption="展示 CLI 客户端、持久化会话守护进程（__daemon）、声明式站点预设与人工交接守卫（src/preset）、洁净 CDP 守卫（仅放行 8 个域、严禁 Runtime.*）、本地状态目录以及仅限自有标签页的 Chrome 进程边界。"
   eager
 />
 
@@ -21,10 +21,25 @@ description: 进程架构、客户端–守护进程 IPC 生命周期、零 Runt
 - **状态目录布局（`$MANUAL_BROWSER_HOME`）：**
   - `sessions/<session>/daemon.sock`（macOS/Linux `0600` 权限 Unix 套接字；路径超过 `SUN_LEN` 时自动哈希回退至 `$MANUAL_BROWSER_HOME/s/<hash>.sock` 或临时目录）或 `daemon.endpoint.json`（Windows `127.0.0.1:<port>` + 256 位随机鉴权令牌）。
   - `sessions/<session>/daemon.lock` 与 `sessions/<session>/daemon.ready`（冷启动并发与就绪协调）。
-  - `sessions/<session>/daemon.meta.json`（PID、二进制版本、连接模式、WS 地址、`owned_targets`、当前 `target_id`、`last_url`、节奏预设、随机种子及自有 Chrome PID）。
+  - `sessions/<session>/daemon.meta.json`（PID、二进制版本、连接模式、WS 地址、`owned_targets`、当前 `target_id`、`last_url`、节奏预设、`explicit_pace`、随机种子、自有 Chrome PID、预设绑定、`handoff_pending` 与 `exploring` 状态）。
+  - `presets/<name>/`（用户级站点预设，会被项目级 `<repo>/.manual-browser/presets/<name>/` 覆盖）。
+  - `state/presets/<name>--<scope-hash>.json`（及 `.lock` 跨进程滚动写入/冷却账本；`--isolated` 与 `persist_windows = false` 仅保留在内存）。
+  - `explore/<session>.jsonl`（脱敏探索日志，Unix 上目录 `0700`、文件 `0600`）。
   - `profiles/<name>/`（`--profile` 持久化目录）与 `tmp/<session>-<uuid>/`（`--isolated` 临时目录）。
   - `screenshots/`（`screenshot` 省略目标路径时的默认保存目录）。
 - **导航就绪与空闲自动退出：** 页面导航可对同文档跳转（`#hash`/SPA）、bfcache 恢复以及完整加载快速判定就绪。超过 `MANUAL_BROWSER_IDLE_TIMEOUT_SECS`（默认 `1800` 秒，即 30 分钟）无请求时，外部连接的 Chrome 仅断开调试连接；守护进程启动的 Chrome 会收到 `Browser.close`，`--isolated` 临时目录也会被清理。
+
+---
+
+## 站点预设与人工交接边界（`src/preset`）
+
+`src/preset/` 将声明式预设校验、域名/URL 匹配、滚动预算持久化与探索日志合成与守护进程传输层完全解耦：
+
+- **`schema.rs` 与 `matcher.rs`：** 校验 `preset.toml`（`deny_unknown_fields`、slug 标识、受大小限制的正则）并规范化 HTTP(S) URL 与主机通配符（`*.example.com` 仅匹配子域）。
+- **`loader.rs`：** 按项目级优先于用户级发现预设（项目级损坏绝不回退用户级），自动匹配时跳过无关损坏预设并发出 `preset_invalid_skipped` 警告，且通过 `(mtime, len)` 执行失效封闭热重载。
+- **`ledger.rs`：** 使用建议锁与 Unix `0600` 原子写入将 24 小时内滚动写入与冷却时间戳持久化到 `$MANUAL_BROWSER_HOME/state/presets/<name>--<scope-hash>.json`；`--isolated` 与 `persist_windows = false` 仅驻留内存。
+- **`policy.rs`：** 纯同步 `PresetSessionState` 策略引擎，负责判定 `allow_domains`、`deny_urls`、`handoff_urls`、跨帧 AX 文本信号、`[[action_rules]]` 与各类限流上限。`SessionRuntime::handle_request()` 会在修改 `exploring`、`explicit_pace`、预设绑定或 `daemon.meta.json` *之前*强制执行交接门控。
+- **`explore.rs` 与 `draft.rs`：** 只追加的脱敏 JSONL 探索日志记录（剥离 query/fragment、替换 ID/令牌路径段、120 字符截断、不记录表单值与 Cookie）以及 `preset init` / `preset draft` 模板合成。
 
 ---
 
@@ -69,5 +84,6 @@ description: 进程架构、客户端–守护进程 IPC 生命周期、零 Runt
 ## 相关文档
 
 - [Chrome 配置与标签页](/zh/guide/chrome-profiles) —— 连接模式与仅限自有标签页隔离策略。
+- [站点预设](/zh/guide/site-presets) —— 声明式 `preset.toml` Schema、滚动预算、人工交接门控与探索草稿。
 - [拟人节奏引擎](/zh/guide/human-pacing) —— `src/human/` 中的 L1 运动学与 L2 认知节奏。
 - [AI Agent 工作流](/zh/guide/ai-agents) —— 在 Agent 闭环中使用快照、OOPIF 与错误恢复。

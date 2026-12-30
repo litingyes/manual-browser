@@ -1,6 +1,7 @@
 pub mod args;
 pub mod doctor;
 pub mod output;
+pub mod preset;
 pub mod skills;
 
 use std::process::ExitCode;
@@ -13,14 +14,18 @@ use crate::cli::args::{
     resolve_explicit_pace, resolve_session_id, to_daemon_command,
 };
 use crate::cli::doctor::run_doctor_with;
-use crate::cli::output::{format_human_err, format_human_ok, format_json_err, format_json_ok};
+use crate::cli::output::{
+    format_human_err, format_human_ok, format_human_warnings, format_json_err, format_json_ok,
+};
+use crate::cli::preset::{PresetDispatchOutcome, dispatch_preset_command};
 use crate::cli::skills::{get_skill, list_skills};
-use crate::config::{PacePreset, resolve_home_dir};
+use crate::config::{ConnectionMode, PacePreset, resolve_home_dir};
 use crate::daemon::{
     DaemonCommand, DaemonStartOpts, IpcRequest, ResponseMeta, cleanup_dead_session,
     close_all_sessions, run_daemon, send_or_spawn, send_without_spawn,
 };
 use crate::error::{AppError, ErrorCode};
+use crate::preset::{PresetName, find_project_presets_dir};
 
 /// Primary CLI entrypoint shared by `manual-browser` and `mb`.
 pub fn main_entry() -> ExitCode {
@@ -92,17 +97,30 @@ async fn dispatch(cli: Cli) -> i32 {
             return err.exit_code();
         }
     };
+    if let Some(ref preset_name) = cli.preset {
+        if let Err(err) = PresetName::parse(preset_name) {
+            emit_error(&err, cli.json, None);
+            return err.exit_code();
+        }
+    }
     let explicit_pace = resolve_explicit_pace(&cli);
 
-    if let Commands::Daemon { idle_timeout_secs } = cli.command {
+    if let Commands::Daemon {
+        idle_timeout_secs,
+        project_presets_dir,
+    } = cli.command
+    {
         let opts = DaemonStartOpts {
             session,
             connection_mode: effective_mode,
-            pace: explicit_pace.unwrap_or(PacePreset::Natural),
+            explicit_pace,
             seed: cli.seed,
             chrome_path: cli.chrome_path,
             connect_timeout_ms: cli.connect_timeout,
             idle_timeout_secs,
+            preset: cli.preset,
+            project_presets_dir,
+            exploring: cli.explore,
         };
         return match run_daemon(opts).await {
             Ok(()) => 0,
@@ -113,17 +131,39 @@ async fn dispatch(cli: Cli) -> i32 {
         };
     }
 
+    let home = resolve_home_dir();
+    let cwd = std::env::current_dir().ok();
+    let project_presets_dir = cwd
+        .as_deref()
+        .and_then(|dir| find_project_presets_dir(dir, &home));
+    let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
+
+    let make_request = |command: DaemonCommand| {
+        build_ipc_request(
+            &cli,
+            command,
+            explicit_pace,
+            explicit_mode.clone(),
+            project_presets_dir.as_deref(),
+        )
+    };
+
     let local_meta = |elapsed_start: Instant| ResponseMeta {
         session: session.as_str().to_string(),
         target_id: None,
         pace: explicit_pace.unwrap_or(PacePreset::Natural),
         attention_state: "focused".to_string(),
         elapsed_ms: elapsed_start.elapsed().as_millis() as u64,
+        preset: None,
+        preset_binding: None,
+        preset_guide_hint: None,
+        handoff_required: None,
+        exploring: None,
+        warnings: Vec::new(),
     };
 
     match &cli.command {
         Commands::Doctor => {
-            let home = resolve_home_dir();
             let reach_timeout = Duration::from_millis(cli.connect_timeout.clamp(1, 1_500));
             let data = run_doctor_with(&home, cli.chrome_path.as_deref(), reach_timeout).await;
             emit_ok(&cli.command, &data, &local_meta(start), cli.json);
@@ -145,11 +185,49 @@ async fn dispatch(cli: Cli) -> i32 {
                 }
             };
         }
+        Commands::Preset { action } => {
+            let cwd_ref = cwd.as_deref().unwrap_or_else(|| std::path::Path::new("."));
+            let base_req = make_request(DaemonCommand::PresetResume);
+            return match dispatch_preset_command(
+                action,
+                project_presets_dir.as_deref(),
+                cwd_ref,
+                &home,
+                &session,
+                base_req,
+                ipc_timeout,
+            )
+            .await
+            {
+                Ok(PresetDispatchOutcome::Local { data, meta }) => {
+                    let meta = meta.unwrap_or_else(|| local_meta(start));
+                    emit_ok(&cli.command, &data, &meta, cli.json);
+                    0
+                }
+                Ok(PresetDispatchOutcome::Ipc(resp)) => {
+                    emit_ipc_response(&cli.command, resp, cli.json)
+                }
+                Err(err) => {
+                    if !cli.json
+                        && matches!(action, crate::cli::args::PresetCommand::Validate { .. })
+                    {
+                        if let Some(ref details) = err.details {
+                            let details_text =
+                                format_human_ok(&cli.command, details, &local_meta(start));
+                            if !details_text.is_empty() {
+                                eprintln!("{details_text}");
+                            }
+                        }
+                    }
+                    emit_error(&err, cli.json, Some(&local_meta(start)));
+                    err.exit_code()
+                }
+            };
+        }
         Commands::Close {
             all: true,
             keep_tab: false,
         } => {
-            let home = resolve_home_dir();
             return match close_all_sessions(&home).await {
                 Ok(closed_count) => {
                     let data = json!({ "closed_count": closed_count });
@@ -163,13 +241,7 @@ async fn dispatch(cli: Cli) -> i32 {
             };
         }
         Commands::Status => {
-            let home = resolve_home_dir();
-            let mut req = IpcRequest::new(DaemonCommand::Status);
-            req.pace = explicit_pace;
-            req.connection_mode = explicit_mode;
-            req.seed = cli.seed;
-            req.timeout_ms = Some(cli.timeout);
-            let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
+            let req = make_request(DaemonCommand::Status);
             return match send_without_spawn(&home, &session, &req, ipc_timeout).await {
                 Ok(Some(resp)) => emit_ipc_response(&cli.command, resp, cli.json),
                 Ok(None) => {
@@ -190,15 +262,9 @@ async fn dispatch(cli: Cli) -> i32 {
             all: false,
             keep_tab,
         } => {
-            let home = resolve_home_dir();
-            let mut req = IpcRequest::new(DaemonCommand::Close {
+            let req = make_request(DaemonCommand::Close {
                 keep_tab: *keep_tab,
             });
-            req.pace = explicit_pace;
-            req.connection_mode = explicit_mode;
-            req.seed = cli.seed;
-            req.timeout_ms = Some(cli.timeout);
-            let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
             return match send_without_spawn(&home, &session, &req, ipc_timeout).await {
                 Ok(Some(resp)) => emit_ipc_response(&cli.command, resp, cli.json),
                 Ok(None) => {
@@ -233,23 +299,20 @@ async fn dispatch(cli: Cli) -> i32 {
     let start_opts = DaemonStartOpts {
         session: session.clone(),
         connection_mode: effective_mode,
-        pace: explicit_pace.unwrap_or(PacePreset::Natural),
+        explicit_pace,
         seed: cli.seed,
         chrome_path: cli.chrome_path.clone(),
         connect_timeout_ms: cli.connect_timeout,
         idle_timeout_secs,
+        preset: cli.preset.clone(),
+        project_presets_dir: project_presets_dir.clone(),
+        exploring: cli.explore,
     };
 
-    let mut req = IpcRequest::new(command);
-    req.pace = explicit_pace;
-    req.connection_mode = explicit_mode;
-    req.seed = cli.seed;
-    req.timeout_ms = Some(cli.timeout);
+    let req = make_request(command);
 
     // Give the client IPC read a slight cushion above command timeout so daemon-side
     // timeouts (`wait --text`, etc.) return structured responses cleanly.
-    let ipc_timeout = Duration::from_millis(cli.timeout.saturating_add(5_000));
-
     match send_or_spawn(&session, &start_opts, req, ipc_timeout).await {
         Ok(resp) => emit_ipc_response(&cli.command, resp, cli.json),
         Err(err) => {
@@ -284,6 +347,16 @@ fn emit_ok(command: &Commands, data: &Value, meta: &ResponseMeta, as_json: bool)
     if as_json {
         println!("{}", format_json_ok(data, meta));
     } else {
+        for line in format_human_warnings(&meta.warnings) {
+            eprintln!("{line}");
+        }
+        if meta.preset_guide_hint == Some(true) {
+            if let Some(ref preset) = meta.preset {
+                eprintln!(
+                    "hint: site preset {preset:?} attached; run `manual-browser preset guide {preset}` to read its guide."
+                );
+            }
+        }
         let text = format_human_ok(command, data, meta);
         if !text.is_empty() {
             println!("{text}");
@@ -291,10 +364,111 @@ fn emit_ok(command: &Commands, data: &Value, meta: &ResponseMeta, as_json: bool)
     }
 }
 
+fn build_ipc_request(
+    cli: &Cli,
+    command: DaemonCommand,
+    explicit_pace: Option<PacePreset>,
+    explicit_mode: Option<ConnectionMode>,
+    project_presets_dir: Option<&std::path::Path>,
+) -> IpcRequest {
+    let is_read_only_status = matches!(
+        command,
+        DaemonCommand::Status | DaemonCommand::PresetStatus | DaemonCommand::ExploreStatus
+    );
+    let mut req = IpcRequest::new(command);
+    if !matches!(
+        req.command,
+        DaemonCommand::PresetStatus | DaemonCommand::ExploreStatus
+    ) {
+        req.pace = explicit_pace;
+    }
+    req.connection_mode = explicit_mode;
+    req.seed = cli.seed;
+    req.timeout_ms = Some(cli.timeout);
+    if !is_read_only_status {
+        req.preset = cli.preset.clone();
+        req.project_presets_dir = project_presets_dir.map(std::path::Path::to_path_buf);
+        req.explore = cli.explore;
+    }
+    req
+}
+
 fn emit_error(err: &AppError, as_json: bool, meta: Option<&ResponseMeta>) {
     if as_json {
         println!("{}", format_json_err(err, meta));
     } else {
+        if let Some(meta) = meta {
+            for line in format_human_warnings(&meta.warnings) {
+                eprintln!("{line}");
+            }
+        }
         eprintln!("{}", format_human_err(err));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_status_request_clears_preset_and_explore_fields() {
+        let cli = args::parse_from([
+            "manual-browser",
+            "--preset",
+            "google-flow",
+            "--explore",
+            "--pace",
+            "careful",
+            "--isolated",
+            "--seed",
+            "42",
+            "status",
+        ])
+        .unwrap();
+        let presets_dir = Path::new("/tmp/repo/.manual-browser/presets");
+
+        let status_req = build_ipc_request(
+            &cli,
+            DaemonCommand::Status,
+            Some(PacePreset::Careful),
+            Some(ConnectionMode::Isolated),
+            Some(presets_dir),
+        );
+        assert_eq!(status_req.preset, None);
+        assert_eq!(status_req.project_presets_dir, None);
+        assert!(!status_req.explore);
+        assert_eq!(status_req.pace, Some(PacePreset::Careful));
+        assert_eq!(status_req.connection_mode, Some(ConnectionMode::Isolated));
+        assert_eq!(status_req.seed, Some(42));
+
+        let open_req = build_ipc_request(
+            &cli,
+            DaemonCommand::Open {
+                url: "https://example.com".to_string(),
+            },
+            Some(PacePreset::Careful),
+            Some(ConnectionMode::Isolated),
+            Some(presets_dir),
+        );
+        assert_eq!(open_req.preset.as_deref(), Some("google-flow"));
+        assert_eq!(open_req.project_presets_dir.as_deref(), Some(presets_dir));
+        assert!(open_req.explore);
+
+        for ro_cmd in [DaemonCommand::PresetStatus, DaemonCommand::ExploreStatus] {
+            let ro_req = build_ipc_request(
+                &cli,
+                ro_cmd,
+                Some(PacePreset::Careful),
+                Some(ConnectionMode::Isolated),
+                Some(presets_dir),
+            );
+            assert_eq!(ro_req.pace, None);
+            assert_eq!(ro_req.preset, None);
+            assert_eq!(ro_req.project_presets_dir, None);
+            assert!(!ro_req.explore);
+            assert_eq!(ro_req.connection_mode, Some(ConnectionMode::Isolated));
+            assert_eq!(ro_req.seed, Some(42));
+        }
     }
 }
