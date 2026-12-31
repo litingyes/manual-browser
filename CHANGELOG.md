@@ -6,6 +6,32 @@ This file is updated automatically by the release workflow when a `v*` tag is pu
 
 [简体中文](./CHANGELOG.zh-CN.md)
 
+## [v0.3.0] - 2026-12-31
+
+> Shares a single dedicated external Chrome window across sessions and tabs with stall-only wake and opt-in `--focus`, adds adaptive typing/wait command timeouts and offline multi-state journal verification (`preset verify --from-session`), fixes Windows debug CLI stack overflows and preset project walk-up isolation, and migrates documentation hosting to Cloudflare Workers.
+
+### Features
+
+- **daemon:** share a single dedicated external Chrome window across `tab new`, multiple sessions, and `close --keep-tab` restarts via `$MANUAL_BROWSER_HOME/state/external-windows.json` (keyed by `sha256(ws_url)`), verify placement with `Browser.getWindowForTarget` to protect personal windows, expose `window_id` in `status`, add opt-in `--focus` to `tab new`/`tab use`, and limit `Page.bringToFront` recovery to once per command on genuine input or screenshot stalls ([37dd69a](https://github.com/litingyes/manual-browser/commit/37dd69a7ef9b49bdfdca256bec624ed5e18459ae))
+- **cli:** auto-extend default command timeouts for long human-paced `fill`/`type` inputs (scaled by inferred session pace, capped at `600000ms`) and longer `wait <ms>` durations unless `--timeout` is explicitly set, and add actionable recovery hints on daemon timeouts to prevent duplicate typing or actions ([8fec931](https://github.com/litingyes/manual-browser/commit/8fec931440410f693d723822706dc649f4a1a3b0))
+- **preset:** add offline multi-state exploration journal rule auditing (`preset verify <name> --from-session <session>`), surface matched sample elements, URL/text signals, warnings, and hints in `preset verify --live`, and prioritize portal/overlay dialogs and menu roles (`dialog`, `menuitem`, `menuitemradio`, `menuitemcheckbox`) in AX landmark extraction ([8fec931](https://github.com/litingyes/manual-browser/commit/8fec931440410f693d723822706dc649f4a1a3b0))
+
+### Bug Fixes
+
+- **cli:** split subcommand Clap `Args` structs so CLI parsing stays safely within Windows' 1 MiB debug thread stack ([a96dba8](https://github.com/litingyes/manual-browser/commit/a96dba8a73285e569a3539ea1fc254bdf2237c41))
+- **preset:** exclude the OS user's default `~/.manual-browser/presets` directory during project preset walk-up even when `MANUAL_BROWSER_HOME` is overridden ([ea7bdc5](https://github.com/litingyes/manual-browser/commit/ea7bdc56a69e03999d66a7ec44ba64999a918da7))
+
+### Documentation
+
+- **daemon:** document single shared dedicated window behavior, stall-only wake semantics, `--focus` flags, and refreshed bilingual Archify architecture & lifecycle diagrams ([2997a4a](https://github.com/litingyes/manual-browser/commit/2997a4a9d6cb9a44902755f30e80fa9868c4be72))
+
+### Maintenance & CI
+
+- **docs:** add Cloudflare Workers static assets configuration (`wrangler.jsonc` and `docs/public/_headers`) ([3adadda](https://github.com/litingyes/manual-browser/commit/3adadda77ff149654738e39edae15024854822bb))
+- **docs:** redirect legacy `vercel.app` hosts to Cloudflare Workers and update site URLs across docs, `README`, and release skill ([b926949](https://github.com/litingyes/manual-browser/commit/b9269495a1b33d71b951238d2104a2f8dba7c950))
+
+**Full Changelog**: https://github.com/litingyes/manual-browser/compare/v0.2.0...v0.3.0
+
 ## [v0.2.0] - 2026-12-30
 
 > Introduces declarative Site Presets (`preset.toml` + `guide.md` + optional `meta.toml`) with cross-frame human handoff locks, cross-process rolling write budgets, a privacy-safe exploration & live-verification authoring pipeline, and a GitHub-backed Community Registry & `github:` direct installer CLI, alongside the Gentle Drift brand identity and bilingual engineering blog.

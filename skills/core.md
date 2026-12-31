@@ -39,7 +39,7 @@ Keep one session cleanly configured; use `manual-browser close` (or `--all`) whe
 - Community discovery & reuse (GitHub-backed Registry and `github:` direct installs only; npm/crates sources are unsupported):
   - `manual-browser preset search [query] [--domain <host>] [--tag <tag>] [--status <healthy|suspect|broken>]`
   - `manual-browser preset install <name[@rev]|github:owner/repo[/subdir][@ref]> --dry-run` — inspect the security audit summary first, get user approval, then re-run with `--yes`.
-  - `manual-browser preset verify [<name>] [--live] [--strict]` — audit schema, privacy/security lint rules, and live page rule matches.
+  - `manual-browser preset verify [<name>] [--live] [--from-session <session>] [--strict]` — audit schema, privacy/security lint rules, live page rule matches, and offline multi-state exploration journals.
   - `manual-browser preset update [<name> | --all]` and `manual-browser preset remove <name> --yes`.
   - `manual-browser preset report <name> --status <working|broken> [--reason <...>] [--note <text>]` — report broken or working presets cleanly without secrets/PII.
 - If a session pauses for human sign-in, 2FA, or verification (`handoff_required`), ask the user to complete it in the browser and then run `manual-browser preset resume`.

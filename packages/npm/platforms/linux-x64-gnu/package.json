@@ -1,6 +1,6 @@
 {
   "name": "@manual-browser/linux-x64-gnu",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Prebuilt Linux x64 (glibc) binary for manual-browser.",
   "license": "MIT",
   "repository": {

@@ -4,6 +4,32 @@
 
 [English](./CHANGELOG.md)
 
+## [v0.3.0] - 2026-12-31
+
+> 在外部 Chrome 模式下跨会话与标签页共享单一独立窗口（默认后台静默、仅卡顿唤醒且支持 `--focus` 显式置前），新增自适应长文本输入/等待超时与探索日志多状态离线规则校验（`preset verify --from-session`），修复 Windows Debug 模式 CLI 栈溢出与项目预设向上遍历隔离问题，并将文档站迁移至 Cloudflare Workers 静态托管。
+
+### 新功能
+
+- **daemon：** 在外部 Chrome 模式下通过 `$MANUAL_BROWSER_HOME/state/external-windows.json`（以 `sha256(ws_url)` 为键）跨 `tab new`、多会话与 `close --keep-tab` 重启共享同一个独立窗口，使用 `Browser.getWindowForTarget` 校验归属以保护个人窗口，在 `status` 中输出 `window_id`，为 `tab new`/`tab use` 新增 `--focus` 选项，并将 `Page.bringToFront` 唤醒限制为仅在输入或截图真正卡顿超时时单命令最多触发一次 ([37dd69a](https://github.com/litingyes/manual-browser/commit/37dd69a7ef9b49bdfdca256bec624ed5e18459ae))
+- **cli：** 未显式传入 `--timeout` 时，根据推断的会话节奏为长文本拟人 `fill`/`type`（上限 `600000ms`）以及更长的 `wait <ms>` 自动延长默认命令超时，并在守护进程超时错误中提供防重复输入/操作的恢复建议 ([8fec931](https://github.com/litingyes/manual-browser/commit/8fec931440410f693d723822706dc649f4a1a3b0))
+- **preset：** 新增探索日志多状态离线规则审计（`preset verify <name> --from-session <session>`），增强 `preset verify --live` 输出以展示命中样例元素、URL/文本信号、警告与提示，并在无障碍地标提取中优先保留浮层弹窗与菜单角色（`dialog`、`menuitem`、`menuitemradio`、`menuitemcheckbox`） ([8fec931](https://github.com/litingyes/manual-browser/commit/8fec931440410f693d723822706dc649f4a1a3b0))
+
+### 问题修复
+
+- **cli：** 拆分 Clap 子命令 `Args` 结构体，避免在 Windows Debug 1 MiB 默认线程栈下发生栈溢出 ([a96dba8](https://github.com/litingyes/manual-browser/commit/a96dba8a73285e569a3539ea1fc254bdf2237c41))
+- **preset：** 在 `MANUAL_BROWSER_HOME` 被自定义覆盖时，项目级预设向上遍历仍排除系统用户默认的 `~/.manual-browser/presets` 目录 ([ea7bdc5](https://github.com/litingyes/manual-browser/commit/ea7bdc56a69e03999d66a7ec44ba64999a918da7))
+
+### 文档更新
+
+- **daemon：** 补充单一共享独立窗口行为、仅卡顿唤醒机制与 `--focus` 参数说明，并刷新中英双语 Archify 系统架构与会话生命周期图 ([2997a4a](https://github.com/litingyes/manual-browser/commit/2997a4a9d6cb9a44902755f30e80fa9868c4be72))
+
+### 维护与 CI
+
+- **docs：** 新增 Cloudflare Workers 静态资源配置（`wrangler.jsonc` 与 `docs/public/_headers`） ([3adadda](https://github.com/litingyes/manual-browser/commit/3adadda77ff149654738e39edae15024854822bb))
+- **docs：** 将旧版 `vercel.app` 域名重定向至 Cloudflare Workers，并同步更新文档、`README` 与发布 Skill 中的站点链接 ([b926949](https://github.com/litingyes/manual-browser/commit/b9269495a1b33d71b951238d2104a2f8dba7c950))
+
+**完整变更对比**：https://github.com/litingyes/manual-browser/compare/v0.2.0...v0.3.0
+
 ## [v0.2.0] - 2026-12-30
 
 > 推出声明式站点预设（Site Presets：`preset.toml` + `guide.md` + 可选 `meta.toml`），提供跨帧人工交接锁、跨进程滚动写入预算、隐私安全的探索采集与实时规则校验工具链，以及基于 GitHub 的社区 Registry 与 `github:` 直装 CLI，并同步上线 Gentle Drift 品牌视觉与中英双语工程博客。
