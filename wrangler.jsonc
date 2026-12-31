@@ -1,6 +1,13 @@
 {
   "name": "manual-browser",
   "compatibility_date": "2026-12-30",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "manual-browser.litingyes.dev",
+      "custom_domain": true
+    }
+  ],
   "assets": {
     "directory": "./docs/.vitepress/dist",
     "html_handling": "auto-trailing-slash",

@@ -5,7 +5,7 @@ description: Use when preparing, tagging, or publishing a new version of manual-
 
 # Releasing manual-browser
 
-Pre-flight checklist before tagging `vX.Y.Z`. Pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds 5 targets, publishes npm and crates.io via OIDC trusted publishing, and creates the GitHub Release (VitePress docs deploy to Cloudflare Workers via `pnpm run docs:build && npx wrangler deploy`, while `vercel.json` redirects `vercel.app` traffic).
+Pre-flight checklist before tagging `vX.Y.Z`. Pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds 5 targets, publishes npm and crates.io via OIDC trusted publishing, and creates the GitHub Release (VitePress docs deploy to `https://manual-browser.litingyes.dev` on Cloudflare Workers via `pnpm run docs:build && npx wrangler deploy`, while `vercel.json` redirects `vercel.app` traffic).
 
 ## Pre-flight Checklist
 

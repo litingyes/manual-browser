@@ -1,5 +1,7 @@
 import { defineConfig } from 'vitepress'
 
+const SITE_URL = 'https://manual-browser.litingyes.dev'
+
 export default defineConfig({
   title: 'manual-browser',
   description:
@@ -7,6 +9,23 @@ export default defineConfig({
   srcExclude: ['**/superpowers/**'],
   cleanUrls: true,
   lastUpdated: true,
+  sitemap: {
+    hostname: SITE_URL,
+  },
+  transformHead({ pageData }) {
+    if (pageData.isNotFound || pageData.relativePath === '404.md') {
+      return []
+    }
+    const routePath = pageData.relativePath
+      .replace(/\\/g, '/')
+      .replace(/(^|\/)index\.md$/, '$1')
+      .replace(/\.md$/, '')
+    const canonicalUrl = `${SITE_URL}/${routePath}`
+    return [
+      ['link', { rel: 'canonical', href: canonicalUrl }],
+      ['meta', { property: 'og:url', content: canonicalUrl }],
+    ]
+  },
 
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
@@ -20,7 +39,7 @@ export default defineConfig({
         content: 'Human-paced CLI for AI agents on your local Chrome. Pure CDP, zero Runtime.enable, zero DOM injection.',
       },
     ],
-    ['meta', { property: 'og:image', content: 'https://manual-browser.litingyes.workers.dev/media/manual-browser-promo-poster.jpg' }],
+    ['meta', { property: 'og:image', content: `${SITE_URL}/media/manual-browser-promo-poster.jpg` }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     ['meta', { name: 'twitter:title', content: 'manual-browser — Browser automation that acts manual.' }],
     [
@@ -30,7 +49,7 @@ export default defineConfig({
         content: 'Human-paced CLI for AI agents on your local Chrome. Pure CDP, zero Runtime.enable, zero DOM injection.',
       },
     ],
-    ['meta', { name: 'twitter:image', content: 'https://manual-browser.litingyes.workers.dev/media/manual-browser-promo-poster.jpg' }],
+    ['meta', { name: 'twitter:image', content: `${SITE_URL}/media/manual-browser-promo-poster.jpg` }],
   ],
 
   themeConfig: {

@@ -6,6 +6,8 @@ rust-version = "1.85"
 license = "MIT"
 description = "Browser automation that acts manual. Human-paced CLI for AI agents on your local Chrome."
 repository = "https://github.com/litingyes/manual-browser"
+homepage = "https://manual-browser.litingyes.dev"
+documentation = "https://manual-browser.litingyes.dev"
 include = ["/src/**", "/skills/**", "/Cargo.toml", "/LICENSE", "/README.md"]
 
 [lib]

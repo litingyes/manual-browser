@@ -42,5 +42,6 @@ MANUAL_BROWSER_BIN=./target/debug/manual-browser npx manual-browser --version
 
 ## Links
 
+- Documentation: https://manual-browser.litingyes.dev
 - Repository: https://github.com/litingyes/manual-browser
 - License: MIT
